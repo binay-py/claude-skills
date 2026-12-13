@@ -10,7 +10,7 @@
     {
       "name": "binay-skills",
       "source": "./",
-      "description": "26 tested Claude Code skills: keep Claude Code safe (secret audit, shell undo, sandbox, package guard, Cloudflare backups) and cheap (token audit, read guard, handoff, MCP audit), and ship websites, PWAs, Chrome extensions, repos, web games, GIFs, videos and client work.",
+      "description": "29 tested Claude Code skills: keep Claude Code safe (secret audit, shell undo, sandbox, package guard, Cloudflare backups) and cheap (token audit, skill ROI, read guard, handoff, MCP audit), and ship websites, PWAs, Chrome extensions, repos, web games, GIFs, videos and client work.",
       "version": "1.5.0",
       "skills": [
         "./skills/bash-checkpoint",
@@ -23,15 +23,11 @@
         "./skills/claude-token-audit",
         "./skills/cws-extension-check",
         "./skills/env-doctor",
-        "./skills/event-recap-video",
-        "./skills/freelance-proposal",
-        "./skills/gif-maker",
         "./skills/itch-html5-package",
         "./skills/lean",
         "./skills/link-preview-check",
         "./skills/mcp-audit",
         "./skills/package-guard",
-        "./skills/promo-video",
         "./skills/pwa-check",
         "./skills/read-guard",
         "./skills/readme-upgrade",
@@ -39,7 +35,7 @@
         "./skills/secret-commit-guard",
         "./skills/session-handoff",
         "./skills/site-qa",
-        "./skills/thumbnail-maker",
+        "./skills/skill-roi",
         "./skills/visual-diff"
       ]
     }

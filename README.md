@@ -1,6 +1,6 @@
 # claude-skills
 
-A collection of 28 skills for [Claude Code](https://claude.com/claude-code). Some are guardrails that stop risky commands, hallucinated packages and leaked keys. Some cut token usage. The rest are tools for shipping websites, PWAs, Chrome extensions, repos, games and media.
+A collection of 29 skills for [Claude Code](https://claude.com/claude-code). Some are guardrails that stop risky commands, hallucinated packages and leaked keys. Some cut token usage. The rest are tools for shipping websites, PWAs, Chrome extensions, repos, games and media.
 
 [![tests](https://github.com/binay-py/claude-skills/actions/workflows/test.yml/badge.svg)](https://github.com/binay-py/claude-skills/actions/workflows/test.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
@@ -42,6 +42,7 @@ Claude picks a skill from a normal request, so you don't need to remember the na
 |---|---|
 | *"Is my Claude Code setup leaking any secrets?"* | claude-safety-audit |
 | *"Where are my usage limits going?"* | claude-token-audit |
+| *"Which of my skills are actually worth their tokens?"* | skill-roi |
 | *"Check my site before I send it to the client"* | site-qa |
 | *"Why does my link show no image on WhatsApp?"* | link-preview-check |
 | *"Make a GIF of this terminal demo for the README"* | gif-maker |
@@ -115,6 +116,7 @@ Type: **Hook** runs automatically once enabled · **CLI** is a script Claude (or
 | Skill | Type | Description |
 |---|---|---|
 | [claude-token-audit](skills/claude-token-audit) | CLI | Token usage by project, session, model and day from local logs, with the tools and sessions that cost the most. |
+| [skill-roi](skills/skill-roi) | CLI | Per skill: tokens it costs vs. whether it helped (scripts run, complaints, errors, compared with turns without it). Says WORTH IT, WASTING TOKENS or UNUSED. |
 | [read-guard](skills/read-guard) | Hook | Points Claude to Grep and partial reads instead of loading very large files whole. |
 | [session-handoff](skills/session-handoff) | CLI, Hook | Writes a HANDOFF.md so a long session can continue in a fresh, cheaper one. |
 | [mcp-audit](skills/mcp-audit) | CLI | Lists MCP servers across scopes and plugins with real usage, duplicates, failures and token cost. |

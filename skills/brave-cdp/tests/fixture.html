@@ -1,0 +1,75 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>brave-cdp test page</title>
+<style>
+  body { font: 16px system-ui; margin: 20px; }
+  section { margin: 14px 0; }
+  #banner { z-index: 10; position: fixed; left: 0; right: 0; bottom: 0; height: 120px; background: #222; color: #fff; padding: 10px; }
+  #under { position: fixed; bottom: 40px; left: 30px; }
+  [role=dialog] { position: fixed; top: 80px; left: 80px; background: #fff; border: 2px solid #333; padding: 20px; }
+  [role=listbox] { border: 1px solid #999; padding: 4px; list-style: none; margin: 0; }
+  #upload-real { display: none; }
+  .fake-btn { display: inline-block; padding: 6px; background: #ddd; cursor: pointer; }
+</style></head>
+<body>
+<h1>Test page</h1>
+<section><button id="save" onclick="out('Saved!')">Save</button> <button onclick="out('Draft kept')">Save draft</button></section>
+<section><button onclick="document.getElementById('dlg').hidden = false">Delete account</button></section>
+<div role="dialog" id="dlg" aria-modal="true" hidden><p>Really delete your account?</p>
+  <button onclick="document.getElementById('dlg').hidden = true; out('Deleted')">Confirm</button>
+  <button onclick="document.getElementById('dlg').hidden = true">Cancel</button></div>
+<section><label>Email <input id="email" name="email"></label>
+  <label>Nickname <input id="react" placeholder="Nickname"></label></section>
+<section><label>Country <select id="country"><option value="">Pick one</option><option value="np">Nepal</option><option value="in">India</option></select></label></section>
+<section><span id="plan-label">Plan</span>
+  <div role="combobox" aria-labelledby="plan-label" tabindex="0" id="plan" onclick="document.getElementById('plans').hidden = false">Choose plan</div>
+  <ul role="listbox" id="plans" hidden>
+    <li role="option" onclick="pick('plan', 'Free')">Free</li><li role="option" onclick="pick('plan', 'Pro yearly')">Pro yearly</li></ul></section>
+<section><label>City <input id="city" role="combobox" autocomplete="off"></label><ul role="listbox" id="cities"></ul></section>
+<section><button id="upbtn" onclick="document.getElementById('upload-real').click()">Upload video</button>
+  <input type="file" id="upload-real" multiple onchange="out('picked ' + [...this.files].map(f => f.name).join(','))">
+  <label>Avatar <input type="file" id="avatar" onchange="out('avatar ' + this.files[0].name)"></label></section>
+<section><div class="fake-btn" onclick="out('went to step 2')">Next step</div></section>
+<section><shadow-box></shadow-box></section>
+<section><span onmouseenter="out('Tooltip shown')">Hover me</span> | <span ondblclick="out('double ok')">Double me</span> |
+  <span oncontextmenu="event.preventDefault(); out('menu ok')">Right me</span> | <span>Plain text</span></section>
+<section><div id="track" style="position:relative;width:300px;height:30px;background:#eee"><div id="knob" style="position:absolute;left:0;width:30px;height:30px;background:#c33"></div></div></section>
+<section><div id="card" draggable="true" style="display:inline-block;padding:8px;background:#9cf">Card A</div>
+  <div id="zone" style="display:inline-block;width:200px;height:50px;border:2px dashed #555">Drop zone</div></section>
+<section><button onclick="out(confirm('Sure to remove?') ? 'confirmed' : 'declined')">Remove item</button>
+  <button onclick="out('name=' + prompt('Your name?'))">Ask name</button>
+  <button onclick="out('coord ok')">Coord target</button>
+  <a href="/report.csv" download>Download report</a></section>
+<section id="late"></section>
+<section><a href="#second" onclick="setTimeout(() => out('Second page shown'), 300)">Go to second</a></section>
+<p id="out"></p>
+<div id="banner">We use cookies. <button onclick="document.getElementById('banner').remove()">Accept</button></div>
+<button id="under" onclick="out('under clicked')">Hidden under banner</button>
+<script>
+  function out(s) { const p = document.createElement('p'); p.textContent = s; document.getElementById('out').append(p); }
+  function pick(id, v) { document.getElementById(id).textContent = v; document.getElementById(id + 's').hidden = true; }
+  setTimeout(() => { const b = document.createElement('button'); b.textContent = 'Late button'; b.onclick = () => out('late ok'); document.getElementById('late').append(b); }, 1200);
+  // React-like controlled input: it ignores plain DOM typing and only accepts the native setter + input event
+  const r = document.getElementById('react'); let state = '';
+  const desc = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value');
+  r.addEventListener('beforeinput', e => e.preventDefault());
+  r.addEventListener('input', () => { state = desc.get.call(r); out('nickname=' + state); });
+  // searchable combobox: options appear after typing
+  document.getElementById('city').addEventListener('input', e => {
+    const q = e.target.value.toLowerCase(), ul = document.getElementById('cities');
+    ul.innerHTML = ''; for (const c of ['Kathmandu', 'Pokhara', 'Lalitpur']) if (c.toLowerCase().startsWith(q)) {
+      const li = document.createElement('li'); li.setAttribute('role', 'option'); li.textContent = c; li.onclick = () => { e.target.value = c; ul.innerHTML = ''; out('city=' + c); }; ul.append(li); }
+  });
+  customElements.define('shadow-box', class extends HTMLElement { connectedCallback() {
+    const s = this.attachShadow({ mode: 'open' }); s.innerHTML = '<button>Shadow go</button>';
+    s.querySelector('button').onclick = () => out('shadow ok'); } });
+  { const k = document.getElementById('knob'); let down = null;
+    k.addEventListener('mousedown', e => { down = e.clientX; });
+    addEventListener('mousemove', e => { if (down != null) k.style.left = Math.max(0, e.clientX - down) + 'px'; });
+    addEventListener('mouseup', e => { if (down != null) { out('slid ' + Math.round(e.clientX - down)); down = null; } }); }
+  document.getElementById('card').addEventListener('dragstart', e => e.dataTransfer.setData('text/plain', 'card-a'));
+  const z = document.getElementById('zone'); z.addEventListener('dragover', e => e.preventDefault());
+  z.addEventListener('drop', e => { e.preventDefault(); out('dropped ' + e.dataTransfer.getData('text/plain')); });
+  console.log('page ready'); console.error('test error message');
+  fetch('/missing.json').catch(() => {});
+</script>
+</body></html>

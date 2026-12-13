@@ -72,6 +72,9 @@ jobs:
       - name: Plugin hooks (hooks/hooks.json + dispatcher)
         run: node hooks/test.mjs
 
+      - name: skill-roi (fixture logs)
+        run: node skills/skill-roi/tests/run.mjs
+
       - name: cws-extension-check
         run: node skills/cws-extension-check/tests/run.mjs
 

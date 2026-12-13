@@ -4,6 +4,9 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Added
+- **skill-roi:** is each skill worth its tokens? Reads the local session logs and, per skill, weighs load tokens, context carried afterwards and the always-on description against what happened: were its scripts run, tool errors, interruptions, and whether the next message was a complaint or thanks, compared with turns that used no skill (and with turns where skill-router suggested it but it was not used). Verdicts WORTH IT / WASTING TOKENS / MIXED / UNUSED with reasons and example sessions; built-in skills are never marked for removal; resumed sessions are not double counted; `--sentiment` shows how a message is read. Tracks verdict changes between runs.
+
 ## [1.5.0] - 2026-11-19
 
 ### Added

@@ -36,14 +36,21 @@ node cdp.mjs relay                             # optional: keep one connection o
 - **Safe reruns.** Clicks that change something (Submit, Send, Post, Pay, Delete, Save... and Enter) are wrapped in `once()`. Each one that runs is logged to `<job>.done.json`, and a finished run deletes the log. If a run dies part-way, the next run stops and says which step already went through, instead of submitting twice. Check the site, then `run job.mjs --again` to replay anyway. Wrap any other step in `once('label', () => ...)` by hand.
 
 ## MCP server (browser tools without job scripts)
-`scripts/mcp.mjs` is a zero-dependency MCP server with 14 tools: `browser_open`, `browser_tabs`, `browser_navigate`, `browser_read`, `browser_click`, `browser_type`, `browser_key`, `browser_scroll`, `browser_wait`, `browser_screenshot`, `browser_eval`, `browser_show`, `browser_close`, `browser_extension`.
+`scripts/mcp.mjs` is a zero-dependency MCP server with 23 tools:
+- **Pages:** `browser_open`, `browser_tabs`, `browser_navigate`, `browser_read`, `browser_wait`, `browser_scroll`, `browser_screenshot`, `browser_show`, `browser_close`
+- **Acting:** `browser_click`, `browser_type`, `browser_select` (native and custom dropdowns), `browser_upload`, `browser_key`, `browser_mouse` (hover, double, right, drag, click at a screenshot pixel), `browser_dialog` (alert/confirm/prompt), `browser_download`, `browser_batch` (several steps in one call)
+- **Debugging:** `browser_logs` (console messages and network requests, with response bodies), `browser_viewport` (iPhone, Android, tablet emulation), `browser_record` (MP4 or GIF of the tab, needs ffmpeg), `browser_eval`, `browser_extension`
 ```
 claude mcp add --scope user brave-cdp -e CDP_BROWSER=brave -- node /path/to/skills/brave-cdp/scripts/mcp.mjs
 ```
 - It connects to the browser on the first tool call, not at start-up, and reuses a running relay, so it's one Allow per browser session.
-- `browser_read` returns the page text plus numbered elements (`[12] button "Save"`); click and type take that number as `ref`. That costs a few hundred tokens where a screenshot costs well over a thousand, so screenshots are for layout questions only.
+- `browser_read` returns the page text plus numbered elements (`[12] button "Save"`, shadow DOM included). That costs a few hundred tokens where a screenshot costs well over a thousand, so screenshots are for layout questions only.
+- Target elements by their visible `text` ("Save"), a `ref` from `browser_read`, or a CSS `selector`; fields by `field` (label, placeholder or name). When nothing matches, the error lists similar elements; a covered element names what covers it.
+- Click, type, select, upload, key and mouse actions wait for the page to settle and report what changed: new URL, a dialog that opened (with its buttons numbered), new text. A `browser_read` after each step is rarely needed.
+- A JS alert/confirm/prompt pauses the page; tools report it instead of hanging, and `browser_dialog` answers it.
+- If the browser or relay restarts, or a tab navigates away, the next call reconnects and retries once, but never repeats an action that already ran.
 - Tabs open hidden (background mode below). `tab` takes any id from `browser_tabs`, including the user's own tabs; those are only detached, never closed.
-- For long multi-step tasks a job script (`run job.mjs`) is still cheaper: one tool call instead of one per step.
+- Tests: `node tests/mcp-live.mjs` runs 66 checks against a throwaway headless Chrome/Edge and a local test page; `CDP_LIVE_EXISTING=1 CDP_BROWSER=brave` runs them in your own browser (hidden tabs, local page only).
 
 ## Background mode (default)
 New tabs from `page({ url })` open **hidden**: in a browser window parked off-screen, without taking the user's focus, with focus emulated so sites behave as if watched (animations run, videos play, clicks and screenshots work). The user keeps using the browser and other apps while a job runs. It costs no extra tokens.

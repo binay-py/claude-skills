@@ -4,20 +4,27 @@
 // by default. Register:  claude mcp add brave-cdp -- node /path/to/skills/brave-cdp/scripts/mcp.mjs
 // The browser connection is opened on the first tool call, not at start-up, so starting Claude Code
 // never pops the browser's "Allow remote debugging?" prompt. A running relay (cdp.mjs relay) is reused.
-import { connect, page, tabs } from './cdp.mjs';
+import { spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { connect, page, tabs, waitEvent } from './cdp.mjs';
 import { extensions, formatErrors } from './ext.mjs';
 
-const VERSION = '1.0.0';
+const VERSION = '1.1.0';
 let cdp = null;
 const pages = new Map();     // short id -> page object (tabs this server opened or attached to)
+const owned = new Set();     // short ids of tabs this server opened (closed, not just detached, by browser_close)
 let current = null;          // short id used when a tool call gives no tab
+let acted = false;           // set once a tool has touched the page, so a failed action is never retried
 const sid = targetId => targetId.slice(0, 6).toLowerCase();
+const sleep = ms => new Promise(r => setTimeout(r, ms));
 const log = (...a) => process.stderr.write('[brave-cdp] ' + a.join(' ') + '\n');
 
 async function browser() {
   if (cdp && !cdp.closed) return cdp;
   cdp = await connect();
-  const onclose = cdp.onclose; cdp.onclose = () => { cdp.closed = true; pages.clear(); current = null; onclose?.(); };
+  const onclose = cdp.onclose; cdp.onclose = () => { cdp.closed = true; pages.clear(); onclose?.(); };
   return cdp;
 }
 async function getPage(tab) {
@@ -26,151 +33,829 @@ async function getPage(tab) {
   if (pages.has(id)) return pages.get(id);
   const c = await browser();
   const hit = (await tabs(c)).find(t => sid(t.targetId) === id || t.targetId === tab);
-  if (!hit) throw new Error(`no tab "${tab}". Use browser_tabs to list them.`);
+  if (!hit) throw new Error(`no tab "${id}" (it was closed?). Use browser_tabs to list tabs, or browser_open.`);
   const p = await page(c, { targetId: hit.targetId });
   p.attached = true; pages.set(id, p); current = id;
+  await capture(p);
   return p;
 }
-const settle = p => p.waitFor(`document.readyState !== 'loading'`, 15000).catch(() => {});
 
-// Text of the page plus numbered interactive elements. Refs are stored on the elements as data-cdp-ref,
-// so browser_click/browser_type can target "[12]" instead of a CSS selector.
-const READ = (max, sel, onlyView) => `(() => {
-  const root = ${sel ? `document.querySelector(${JSON.stringify(sel)})` : 'document.body'};
-  if (!root) return { error: 'no element matches ' + ${JSON.stringify(sel || '')} };
-  document.querySelectorAll('[data-cdp-ref]').forEach(e => e.removeAttribute('data-cdp-ref'));
-  const q = 'a[href],button,input:not([type=hidden]),textarea,select,summary,[role=button],[role=link],[role=tab],[role=menuitem],[role=checkbox],[role=option],[role=switch],[contenteditable=""],[contenteditable=true]';
+// ---------- per-tab capture: console, network, JS dialogs, screencast frames ----------
+// Starts when the server attaches to a tab, so it covers everything from then on (reload for earlier output).
+const bySession = new Map();  // sessionId -> capture state
+let listeningOn = null;
+function listen(c) {
+  if (listeningOn === c) return;
+  listeningOn = c;
+  c.on(m => {
+    const s = bySession.get(m.sessionId); if (!s) return;
+    const P = m.params || {};
+    const push = (list, item, cap) => { list.push(item); if (list.length > cap) list.shift(); };
+    switch (m.method) {
+      case 'Runtime.consoleAPICalled': {
+        const text = (P.args || []).map(a => a.value !== undefined ? (typeof a.value === 'string' ? a.value : JSON.stringify(a.value)) : a.description || a.unserializableValue || a.type).join(' ');
+        const f = P.stackTrace?.callFrames?.[0];
+        push(s.console, { level: P.type === 'warning' ? 'warn' : P.type, text, where: f ? `${f.url.split('/').pop()}:${f.lineNumber + 1}` : '', t: Date.now() }, 500); break;
+      }
+      case 'Runtime.exceptionThrown': {
+        const d = P.exceptionDetails || {};
+        push(s.console, { level: 'error', text: 'Uncaught ' + (d.exception?.description || d.text || '').split('\n')[0], where: d.url ? `${d.url.split('/').pop()}:${(d.lineNumber || 0) + 1}` : '', t: Date.now() }, 500); break;
+      }
+      case 'Log.entryAdded': {
+        const e = P.entry || {};
+        push(s.console, { level: e.level === 'warning' ? 'warn' : e.level, text: e.text, where: e.url ? e.url.slice(0, 120) : e.source, t: Date.now() }, 500); break;
+      }
+      case 'Network.requestWillBeSent': {
+        const r = { id: P.requestId, method: P.request.method, url: P.request.url, type: (P.type || '').toLowerCase(), t: Date.now() };
+        s.net.set(P.requestId, r); if (s.net.size > 1000) s.net.delete(s.net.keys().next().value); break;
+      }
+      case 'Network.responseReceived': { const r = s.net.get(P.requestId); if (r) { r.status = P.response.status; r.mime = P.response.mimeType; } break; }
+      case 'Network.loadingFinished': { const r = s.net.get(P.requestId); if (r) { r.size = P.encodedDataLength; r.done = true; } break; }
+      case 'Network.loadingFailed': { const r = s.net.get(P.requestId); if (r) { r.failed = P.canceled ? 'canceled' : P.errorText; r.done = true; } break; }
+      case 'Page.javascriptDialogOpening': s.dialog = { type: P.type, message: P.message, defaultPrompt: P.defaultPrompt }; break;
+      case 'Page.javascriptDialogClosed': s.dialog = null; break;
+      case 'Page.screencastFrame': {
+        c.send('Page.screencastFrameAck', { sessionId: P.sessionId }, m.sessionId).catch(() => {});
+        const r = s.rec; if (!r || r.frames.length >= 3000) break;
+        const f = path.join(r.dir, `f${String(r.frames.length).padStart(5, '0')}.jpg`);
+        fs.writeFileSync(f, Buffer.from(P.data, 'base64'));
+        r.frames.push({ f, t: P.metadata?.timestamp ? P.metadata.timestamp * 1000 : Date.now() });
+        break;
+      }
+    }
+  });
+}
+async function capture(p) {
+  if (p.state) return;
+  p.state = { console: [], net: new Map(), dialog: null, rec: null, since: Date.now() };
+  bySession.set(p.sessionId, p.state);
+  listen(await browser());
+  await Promise.all(['Runtime.enable', 'Log.enable', 'Network.enable', 'Page.enable'].map(m => p.send(m).catch(() => {})));
+}
+// A JS alert/confirm/prompt pauses the page: every command sent to it would hang. So actions race the
+// dialog: when one opens, the tool returns at once and says so.
+const dialogNote = p => `A ${p.state.dialog.type} dialog is open: "${String(p.state.dialog.message).slice(0, 200)}". The page is paused until it is answered: use browser_dialog (accept or dismiss).`;
+async function guarded(p, promise) {
+  promise.catch?.(() => {});
+  let iv;
+  const opened = new Promise(r => { iv = setInterval(() => { if (p.state?.dialog) r('DIALOG'); }, 100); });
+  try { return await Promise.race([promise, opened]); } finally { clearInterval(iv); }
+}
+
+// ---------- in-page helpers (installed once per document as window.__cdp) ----------
+// Written as a real function and sent as its source text, so it is checked by node --check like any code.
+function installLib() {
+  if (window.__cdp && window.__cdp.v === 3) return;
+  const INTER = 'a[href],button,input:not([type=hidden]),textarea,select,summary,label,[role=button],[role=link],[role=tab],[role=menuitem],[role=menuitemradio],[role=menuitemcheckbox],[role=checkbox],[role=radio],[role=option],[role=switch],[role=combobox],[role=textbox],[contenteditable=""],[contenteditable=true],[onclick],[draggable=true]';
+  const norm = s => String(s || '').replace(/\s+/g, ' ').trim().toLowerCase().replace(/[\s:*]+$/, '');
+  // querySelectorAll that also looks inside open shadow roots (YouTube, Reddit, many web components)
+  const all = (sel, root = document) => {
+    const out = [];
+    const walk = r => { out.push(...r.querySelectorAll(sel)); for (const e of r.querySelectorAll('*')) if (e.shadowRoot) walk(e.shadowRoot); };
+    walk(root); return out;
+  };
+  const visible = el => {
+    const b = el.getBoundingClientRect(); if (!b.width || !b.height) return false;
+    const st = getComputedStyle(el); return st.visibility !== 'hidden' && st.display !== 'none' && st.opacity !== '0';
+  };
+  const nameOf = el => {
+    const by = el.getAttribute('aria-labelledby');
+    const byText = by ? by.split(/\s+/).map(i => (document.getElementById(i) || {}).innerText || '').join(' ') : '';
+    const field = /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName);
+    const lab = field && el.labels && el.labels[0] ? el.labels[0].innerText : '';
+    const n = el.getAttribute('aria-label') || byText || (field
+      ? lab || el.placeholder || (el.type === 'submit' || el.type === 'button' ? el.value : '') || el.title || el.name
+      : el.innerText || el.value || el.title || el.getAttribute('alt') || el.placeholder);
+    return String(n || '').replace(/\s+/g, ' ').trim();
+  };
+  const describe = el => {
+    if (!el || !el.tagName) return 'element';
+    const t = el.tagName.toLowerCase(), role = el.getAttribute('role');
+    const n = nameOf(el).slice(0, 60);
+    return (role || (t === 'input' ? 'input:' + (el.type || 'text') : t === 'a' ? 'link' : t)) + (n ? ' "' + n + '"' : '');
+  };
+  const dialogs = () => all('[role=dialog],[role=alertdialog],dialog[open],[aria-modal=true]').filter(visible);
+  const deepActive = () => { let a = document.activeElement; while (a && a.shadowRoot && a.shadowRoot.activeElement) a = a.shadowRoot.activeElement; return a; };
+  // best visible element whose name matches `text`: exact > starts with > contains; then inside an open
+  // dialog, on screen, shortest name, smallest box
+  const findText = (text, exact, pool) => {
+    const t = norm(text); if (!t) return null;
+    const ds = dialogs();
+    let best = null, bestKey = -Infinity;
+    for (const el of pool || all(INTER)) {
+      if (!visible(el)) continue;
+      const n = norm(nameOf(el)); if (!n) continue;
+      const s = n === t ? 4 : exact ? 0 : n.startsWith(t) ? 3 : n.includes(t) ? 2 : 0;
+      if (!s) continue;
+      const b = el.getBoundingClientRect();
+      const key = s * 1e7 + (ds.some(d => d.contains(el)) ? 4e6 : 0) + (b.bottom > 0 && b.top < innerHeight ? 2e6 : 0)
+        - Math.min(n.length, 1000) * 100 - Math.min(b.width * b.height / 1000, 99);
+      if (key > bestKey) { best = el; bestKey = key; }
+    }
+    if (best || pool) return best;
+    // a plain div/span used as a button: the element whose own text matches best (exact first, then shortest)
+    let pick = null, pickKey = Infinity;
+    for (const el of all('body *')) {
+      if (el.children.length > 3 || !visible(el)) continue;
+      const own = norm(el.innerText);
+      if (!(own === t || (!exact && own.length < t.length + 20 && own.includes(t)))) continue;
+      const key = (own === t ? 0 : 1e6) + own.length * 100 + el.children.length;
+      if (key < pickKey) { pick = el; pickKey = key; }
+    }
+    return pick ? pick.closest(INTER) || pick : null;
+  };
+  const near = text => {
+    const t = norm(text), words = t.split(' ').filter(w => w.length > 2), seen = new Set(), out = [];
+    for (const el of all(INTER)) {
+      if (!visible(el)) continue;
+      const n = nameOf(el), nn = norm(n);
+      if (!nn || nn.length > 80 || seen.has(nn)) continue; seen.add(nn);
+      let s = 0; for (const w of words) if (nn.includes(w)) s++;
+      if (nn.length > 2 && t.includes(nn)) s++;
+      if (s) out.push([s, n]);
+    }
+    return out.sort((a, b) => b[0] - a[0]).slice(0, 6).map(x => x[1]);
+  };
+  const find = spec => {
+    if (spec.ref != null) return all('[data-cdp-ref="' + String(spec.ref).replace(/\D/g, '') + '"]')[0] || null;
+    if (spec.selector) {
+      try { return document.querySelector(spec.selector) || all(spec.selector)[0] || null; }
+      catch { throw new Error('bad CSS selector: ' + spec.selector); }
+    }
+    if (spec.text != null) return findText(spec.text, spec.exact);
+    return null;
+  };
+  const L = window.__cdp = {
+    v: 3, all, visible, nameOf, describe, dialogs, deepActive, find, findText, near, last: null,
+    // locate an element; for clicks also scroll it into view and check nothing covers its centre
+    target(spec, forClick) {
+      const el = find(spec); if (!el) return { missing: true };
+      L.last = el;
+      if (!forClick) return { ok: true, desc: describe(el) };
+      el.scrollIntoView({ block: 'center', inline: 'center' });
+      const b = el.getBoundingClientRect();
+      if (!b.width || !b.height) return { hidden: true, desc: describe(el) };
+      const x = b.x + b.width / 2, y = b.y + b.height / 2, hit = document.elementFromPoint(x, y);
+      let covered = null;
+      if (hit && hit !== el && !el.contains(hit) && !hit.contains(el)) {
+        const host = el.getRootNode().host;
+        if (!(host && (hit === host || hit.contains(host)))) covered = describe(hit);
+      }
+      return { x, y, desc: describe(el), covered };
+    },
+    snap() {
+      const lines = [], seen = new Set();
+      for (const l of (document.body ? document.body.innerText : '').split('\n')) {
+        const s = l.replace(/\s+/g, ' ').trim();
+        if (s && !seen.has(s)) { seen.add(s); lines.push(s); if (lines.length >= 3000) break; }
+      }
+      return { url: location.href, title: document.title, lines, dialogs: dialogs().map(d => (d.innerText || '').replace(/\s+/g, ' ').trim().slice(0, 200)) };
+    },
+    // resolves once the DOM has been still for `ms` (or after `max`)
+    quiet(ms, max) {
+      return new Promise(res => {
+        let t; const done = () => { mo.disconnect(); clearTimeout(t); clearTimeout(cap); res(true); };
+        const mo = new MutationObserver(() => { clearTimeout(t); t = setTimeout(done, ms); });
+        mo.observe(document, { subtree: true, childList: true, attributes: true, characterData: true });
+        t = setTimeout(done, ms); const cap = setTimeout(done, max);
+      });
+    },
+    // the field to type into: whatever has focus after the click, else the target (or the input inside it)
+    focusField() {
+      let a = deepActive();
+      if (!a || a === document.body || a === document.documentElement) {
+        a = L.last;
+        if (a && !a.matches('input,textarea,select,[contenteditable],[role=textbox]'))
+          a = (a.control) || a.querySelector('input:not([type=hidden]),textarea,[contenteditable=true],[contenteditable=""]') || a;
+        if (a && a.focus) a.focus();
+      }
+      L.last = a; return describe(a);
+    },
+    clearField() {
+      const el = L.last; if (!el) return;
+      if ('value' in el && typeof el.value === 'string') { try { el.select(); } catch { L.setValue('', true); } }
+      else { const r = document.createRange(); r.selectNodeContents(el); getSelection().removeAllRanges(); getSelection().addRange(r); }
+    },
+    value() { const el = L.last; return !el ? '' : 'value' in el && typeof el.value === 'string' ? el.value : el.innerText || ''; },
+    // React/Vue inputs ignore a plain value change; the native setter plus input/change events reach them
+    setValue(text, replace) {
+      const el = L.last; if (!el) return '';
+      if ('value' in el && typeof el.value === 'string') {
+        const proto = el instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+        Object.getOwnPropertyDescriptor(proto, 'value').set.call(el, replace ? text : el.value + text);
+        el.dispatchEvent(new Event('input', { bubbles: true })); el.dispatchEvent(new Event('change', { bubbles: true }));
+      } else { el.focus(); document.execCommand('insertText', false, text); }
+      return L.value();
+    },
+    selectNative(option) {
+      const el = L.last;
+      const s = el && (el.tagName === 'SELECT' ? el : el.control && el.control.tagName === 'SELECT' ? el.control : el.querySelector && el.querySelector('select'));
+      if (!s) return { custom: true };
+      const opts = [...s.options], t = norm(option);
+      const o = opts.find(o => norm(o.text) === t) || opts.find(o => o.value === option) || opts.find(o => norm(o.text).includes(t));
+      if (!o) return { error: true, options: opts.slice(0, 20).map(o => o.text.trim()) };
+      s.value = o.value; o.selected = true;
+      s.dispatchEvent(new Event('input', { bubbles: true })); s.dispatchEvent(new Event('change', { bubbles: true }));
+      return { chosen: o.text.trim() };
+    },
+    option(text) {
+      const pool = all('[role=option],[role=menuitem],[role=menuitemradio],[role=treeitem],li,[class*=option],[class*=Option],[class*=menu-item],[class*=MenuItem]').filter(visible);
+      const el = findText(text, false, pool);
+      if (!el) return { missing: true, seen: [...new Set(pool.map(nameOf).filter(n => n && n.length < 60))].slice(0, 12) };
+      el.scrollIntoView({ block: 'center' });
+      const b = el.getBoundingClientRect();
+      return { x: b.x + b.width / 2, y: b.y + b.height / 2, desc: describe(el) };
+    },
+    fileInput(spec) {
+      const ins = all('input[type=file]');
+      if (spec) {
+        const el = find(spec); if (!el) return { missing: true };
+        const f = el.matches('input[type=file]') ? el : el.control && el.control.type === 'file' ? el.control : el.querySelector && el.querySelector('input[type=file]');
+        if (f) { L.last = f; return { direct: true, desc: describe(el), multiple: f.multiple }; }
+        return { click: true, desc: describe(el) };
+      }
+      if (ins.length === 1) { L.last = ins[0]; return { direct: true, desc: 'the file field', multiple: ins[0].multiple }; }
+      return { none: !ins.length, many: ins.length, list: ins.slice(0, 5).map(i => (i.name || i.id || 'unnamed') + (i.accept ? ' accept=' + i.accept : '')) };
+    },
+  };
+}
+const LIB = `(${installLib})();`;
+const inPage = expr => LIB + expr;
+
+// Text of the page (or one element / the open dialog) plus numbered interactive elements. Refs are stored on
+// the elements as data-cdp-ref, so click/type/select/upload can target "[12]".
+function readPage(max, sel, onlyView, dialogOnly) {
+  const L = window.__cdp;
+  const root = dialogOnly ? L.dialogs().pop() : sel ? (document.querySelector(sel) || L.all(sel)[0]) : document.body;
+  if (!root) return { error: 'no element matches ' + sel };
+  L.all('[data-cdp-ref]').forEach(e => e.removeAttribute('data-cdp-ref'));
+  const q = 'a[href],button,input:not([type=hidden]),textarea,select,summary,[role=button],[role=link],[role=tab],[role=menuitem],[role=checkbox],[role=radio],[role=option],[role=switch],[role=combobox],[contenteditable=""],[contenteditable=true]';
   const items = []; let n = 0, skipped = 0;
-  for (const el of root.querySelectorAll(q)) {
-    const b = el.getBoundingClientRect(), st = getComputedStyle(el);
-    if (!b.width || !b.height || st.visibility === 'hidden' || st.display === 'none') continue;
-    const inView = b.bottom > 0 && b.top < innerHeight;
-    if (${onlyView} && !inView) { skipped++; continue; }
-    if (n >= 200) { skipped++; continue; }
+  for (const el of L.all(q, root)) {
+    if (!L.visible(el) && !(el.matches('input[type=file]'))) continue;
+    const b = el.getBoundingClientRect(), inView = b.bottom > 0 && b.top < innerHeight;
+    if (onlyView && !inView) { skipped++; continue; }
+    if (n >= (dialogOnly ? 30 : 200)) { skipped++; continue; }
     el.setAttribute('data-cdp-ref', ++n);
     const tag = el.tagName.toLowerCase();
     const kind = tag === 'a' ? 'link' : tag === 'input' ? 'input:' + (el.type || 'text') : ['textarea', 'select', 'summary'].includes(tag) ? tag : (el.getAttribute('role') || (el.isContentEditable ? 'editable' : tag));
-    const name = (el.getAttribute('aria-label') || el.innerText || el.value || el.placeholder || el.title || el.getAttribute('alt') || el.name || '').trim().replace(/\\s+/g, ' ').slice(0, 80);
-    const extra = tag === 'a' ? ' -> ' + (el.getAttribute('href') || '').slice(0, 90) : el.checked ? ' (checked)' : el.disabled ? ' (disabled)' : '';
-    items.push('[' + n + '] ' + kind + ' "' + name + '"' + extra + (inView ? '' : ' (scroll)'));
+    const extra = tag === 'a' ? ' -> ' + (el.getAttribute('href') || '').slice(0, 90) : el.checked ? ' (checked)' : el.disabled ? ' (disabled)' : tag === 'select' && el.selectedOptions[0] ? ' = ' + el.selectedOptions[0].text.trim().slice(0, 40) : '';
+    items.push('[' + n + '] ' + kind + ' "' + L.nameOf(el).slice(0, 80) + '"' + extra + (inView ? '' : ' (scroll)'));
   }
-  const text = (root.innerText || '').replace(/[ \\t]+\\n/g, '\\n').replace(/\\n{3,}/g, '\\n\\n').trim();
-  return { title: document.title, url: location.href, text: text.slice(0, ${max}), cut: text.length > ${max} ? text.length : 0, items, skipped };
-})()`;
-const target = a => a.ref != null ? `[data-cdp-ref="${String(a.ref).replace(/\D/g, '')}"]` : a.selector;
+  const text = (root.innerText || '').replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
+  const ds = dialogOnly ? [] : L.dialogs();
+  return { title: document.title, url: location.href, text: text.slice(0, max), cut: text.length > max ? text.length : 0, items, skipped,
+    dialog: ds.length ? (ds[ds.length - 1].innerText || '').replace(/\s+/g, ' ').trim().slice(0, 120) : '' };
+}
+const READ = (max, sel, onlyView, dialogOnly = false) => inPage(`(${readPage})(${JSON.stringify(max)}, ${JSON.stringify(sel || null)}, ${!!onlyView}, ${!!dialogOnly})`);
 
+// ---------- acting on the page ----------
+// One spec from the tool arguments: a ref number, a CSS selector, or visible text (label, name, placeholder)
+const specOf = (ref, selector, text, exact) => ref != null ? { ref } : selector ? { selector } : text != null && text !== '' ? { text, exact: !!exact } : null;
+
+async function notFound(p, spec, r) {
+  if (r?.covered) return `${r.desc} is covered by ${r.covered} (a dialog, banner or overlay is on top). Close that first, or click something inside it.`;
+  if (r?.hidden) return `${r.desc} is there but has no size (hidden or collapsed). Open its menu or section first.`;
+  if (spec.ref != null) return `[${spec.ref}] is gone: the page changed since browser_read. Run browser_read again for new numbers.`;
+  const what = spec.text != null ? `text "${spec.text}"` : `selector ${spec.selector}`;
+  const near = spec.text != null ? await p.eval(inPage(`window.__cdp.near(${JSON.stringify(spec.text)})`)).catch(() => []) : [];
+  return `Nothing visible matches ${what}.` + (near.length ? ` Similar on the page: ${near.map(n => `"${n}"`).join(', ')}.` : '') + ' Run browser_read to see what is there.';
+}
+// find the element, retrying while the page is still rendering or an overlay is animating away
+async function locate(p, spec, { timeout = 4000, allowCovered = false } = {}) {
+  const end = Date.now() + (spec.ref != null ? Math.min(timeout, 800) : timeout); let r; // refs never come back
+  for (;;) {
+    try { r = await p.eval(inPage(`window.__cdp.target(${JSON.stringify(spec)}, true)`)); }
+    catch (e) { if (/bad CSS selector/.test(e.message)) throw new Error(e.message.replace(/^page eval: (Error: )?/, '')); r = null; }
+    if (r && r.x != null && (!r.covered || allowCovered)) return r;
+    if (Date.now() > end) break;
+    await sleep(250);
+  }
+  throw new Error(await notFound(p, spec, r));
+}
+// wait until the page has loaded and its DOM has stopped changing (max `max` ms)
+async function settle(p, max = 6000) {
+  const end = Date.now() + max;
+  await sleep(120);
+  while (Date.now() < end) {
+    try {
+      if (await p.eval('document.readyState') === 'loading') { await sleep(200); continue; }
+      await p.eval(inPage(`window.__cdp.quiet(350, ${Math.max(300, end - Date.now())})`));
+      return;
+    } catch { await sleep(200); } // navigating: the old document is gone, try again on the new one
+  }
+}
+const snap = p => p.eval(inPage('window.__cdp.snap()')).catch(() => null);
+function changes(before, after) {
+  if (!after) return 'page is still loading or was closed';
+  const out = [];
+  if (before && after.url !== before.url) out.push(`URL now ${after.url}`);
+  if (before && after.title && after.title !== before.title) out.push(`title now "${after.title}"`);
+  const opened = after.dialogs.filter(d => !(before?.dialogs || []).includes(d));
+  if (opened.length) out.push(`dialog open: "${opened[0].slice(0, 160)}"`);
+  else if (before?.dialogs.length && !after.dialogs.length) out.push('dialog closed');
+  const had = new Set(before?.lines || []), now = new Set(after.lines);
+  const fresh = after.lines.filter(l => !had.has(l));
+  if (fresh.length) {
+    let s = '', n = 0;
+    for (const l of fresh) { if (s.length > 700 || n >= 10) break; s += '\n  ' + l.slice(0, 140); n++; }
+    out.push(`new text (${fresh.length} line${fresh.length > 1 ? 's' : ''}):${s}`);
+  } else {
+    const gone = (before?.lines || []).filter(l => !now.has(l)).length;
+    if (gone) out.push(`${gone} line${gone > 1 ? 's' : ''} of text disappeared`);
+  }
+  return out.length ? out.join('\n') : 'no visible change';
+}
+// run an action, wait for the page to settle, and report what changed (plus the controls of a new dialog)
+async function act(p, fn) {
+  const before = await snap(p);
+  acted = true;
+  const result = await guarded(p, fn());
+  if (result === 'DIALOG') return `The action opened a dialog. ${dialogNote(p)}`;
+  if (await guarded(p, settle(p)) === 'DIALOG') return `${result}\n${dialogNote(p)}`;
+  const after = await guarded(p, snap(p));
+  if (after === 'DIALOG') return `${result}\n${dialogNote(p)}`;
+  let report = changes(before, after);
+  if (after?.dialogs.some(d => !(before?.dialogs || []).includes(d))) {
+    const d = await p.eval(READ(0, null, false, true)).catch(() => null);
+    if (d?.items?.length) report += `\nin the dialog (refs renumbered):\n${d.items.join('\n')}${d.skipped ? `\n(${d.skipped} more)` : ''}`;
+  }
+  return `${result}\n${report}`;
+}
+async function setFiles(p, files) {
+  const { result } = await p.send('Runtime.evaluate', { expression: 'window.__cdp.last' });
+  await p.send('DOM.setFileInputFiles', { files, objectId: result.objectId });
+  return p.eval('window.__cdp.last.files.length').catch(() => null);
+}
+async function load(p, url) {
+  const r = await guarded(p, p.send('Page.navigate', { url }));
+  if (r === 'DIALOG') return `\n${dialogNote(p)}`; // e.g. "Leave site? Changes you made may not be saved."
+  if (r?.errorText) throw new Error(`could not load ${url}: ${r.errorText}`);
+  if (await guarded(p, settle(p, 15000)) === 'DIALOG') return `\n${dialogNote(p)}`;
+  const state = await p.eval('document.readyState').catch(() => 'loading');
+  return state === 'loading' ? ' (still loading)' : '';
+}
 async function describe(p) {
   return `tab ${sid(p.targetId)}: ${await p.eval('document.title').catch(() => '')}\n${await p.eval('location.href').catch(() => '')}`;
 }
+const tgt = { ref: { type: 'number', description: 'element number from browser_read' }, selector: { type: 'string', description: 'CSS selector' } };
 
 const TOOLS = {
   browser_open: {
+    retry: false,
     description: "Open a URL in a new tab of the user's own browser (logged-in sessions). Runs hidden in an off-screen window by default so the user can keep working; visible:true opens it in the user's window. Returns the tab id. Then use browser_read to see the page.",
     schema: { url: { type: 'string' }, visible: { type: 'boolean' } }, required: ['url'],
     async run({ url, visible }) {
-      const p = await page(await browser(), { url, visible: !!visible });
-      const id = sid(p.targetId); pages.set(id, p); current = id;
-      await settle(p);
-      return describe(p);
+      const p = await page(await browser(), { visible: !!visible });
+      const id = sid(p.targetId); pages.set(id, p); owned.add(id); current = id;
+      await capture(p);
+      const note = await load(p, url);
+      return (await describe(p)) + note;
     },
   },
   browser_tabs: {
+    retry: true,
     description: 'List open tabs (id, title, url). Tabs opened by this server are marked *. Any id can be passed as `tab` to the other tools to work in the user\'s own tabs.',
     schema: {},
     async run() {
       return (await tabs(await browser())).filter(t => !t.url.startsWith('data:text/html,<title>Claude'))
-        .map(t => `${pages.has(sid(t.targetId)) ? '*' : ' '} ${sid(t.targetId)}  ${t.title.slice(0, 60)}  ${t.url.slice(0, 100)}`).join('\n') || 'no tabs';
+        .map(t => `${owned.has(sid(t.targetId)) ? '*' : ' '} ${sid(t.targetId)}  ${t.title.slice(0, 60)}  ${t.url.slice(0, 100)}`).join('\n') || 'no tabs';
     },
   },
   browser_navigate: {
+    retry: true,
     description: 'Load a URL in a tab (default: the current tab).',
     schema: { url: { type: 'string' }, tab: { type: 'string' } }, required: ['url'],
     async run({ url, tab }) {
       const p = await getPage(tab);
-      await p.send('Page.navigate', { url });
-      await new Promise(r => setTimeout(r, 400)); await settle(p);
-      return describe(p);
+      const note = await load(p, url);
+      return (await describe(p)) + note;
     },
   },
   browser_read: {
-    description: 'Read the page: visible text (capped) and numbered interactive elements like [12] button "Save". Use the numbers as `ref` in browser_click / browser_type. Cheaper than a screenshot; prefer it.',
+    retry: true,
+    description: 'Read the page: visible text (capped) and numbered interactive elements like [12] button "Save" (shadow DOM included). Use the numbers as `ref` in other tools. Cheaper than a screenshot; prefer it.',
     schema: { tab: { type: 'string' }, selector: { type: 'string', description: 'only read inside this element' }, max_chars: { type: 'number', description: 'text cap, default 6000' }, in_view_only: { type: 'boolean', description: 'only list elements currently on screen' } },
     async run({ tab, selector, max_chars = 6000, in_view_only = false }) {
       const p = await getPage(tab);
-      const r = await p.eval(READ(Math.max(200, Math.min(+max_chars || 6000, 50000)), selector, !!in_view_only));
+      const max = Math.max(200, Math.min(+max_chars || 6000, 50000));
+      const r = await p.eval(READ(max, selector, in_view_only));
       if (r.error) throw new Error(r.error);
-      return `${r.title}\n${r.url}\n\n${r.text}${r.cut ? `\n[text cut at ${max_chars} of ${r.cut} chars; raise max_chars or pass a selector]` : ''}\n\nInteractive elements:\n${r.items.join('\n') || '(none)'}${r.skipped ? `\n(${r.skipped} more not listed)` : ''}`;
+      return `${r.title}\n${r.url}\n${r.dialog ? `[dialog open: "${r.dialog}"]\n` : ''}\n${r.text}${r.cut ? `\n[text cut at ${max} of ${r.cut} chars; raise max_chars or pass a selector]` : ''}\n\nInteractive elements:\n${r.items.join('\n') || '(none)'}${r.skipped ? `\n(${r.skipped} more not listed)` : ''}`;
     },
   },
   browser_click: {
-    description: 'Click an element with a real mouse event. Give `ref` (number from browser_read) or a CSS `selector`. Run browser_read again afterwards: refs change when the page changes.',
-    schema: { ref: { type: 'number' }, selector: { type: 'string' }, tab: { type: 'string' } },
+    description: 'Click an element with a real mouse event. Target it by `text` (its visible label, e.g. "Save"), `ref` (number from browser_read) or CSS `selector`. Waits for the page to settle and returns what changed (URL, dialog, new text).',
+    schema: { text: { type: 'string', description: 'visible label of the element' }, exact: { type: 'boolean', description: 'text must match exactly' }, ...tgt, tab: { type: 'string' } },
     async run(a) {
-      const p = await getPage(a.tab), sel = target(a);
-      if (!sel) throw new Error('give ref or selector');
-      await p.click(sel);
-      await new Promise(r => setTimeout(r, 500)); await settle(p);
-      return 'clicked. ' + await describe(p);
+      const spec = specOf(a.ref, a.selector, a.text, a.exact);
+      if (!spec) throw new Error('give text, ref or selector');
+      const p = await getPage(a.tab);
+      return act(p, async () => { const t = await locate(p, spec); await p.mouse(t.x, t.y); return `clicked ${t.desc}`; });
     },
   },
   browser_type: {
-    description: 'Type text into a field (ref or selector). clear:true replaces what is there; submit:true presses Enter after.',
-    schema: { text: { type: 'string' }, ref: { type: 'number' }, selector: { type: 'string' }, clear: { type: 'boolean' }, submit: { type: 'boolean' }, tab: { type: 'string' } }, required: ['text'],
+    description: 'Type text into a field, picked by `field` (its label, placeholder or name), `ref` or `selector`; without one it types where the focus is. clear:true replaces what is there; submit:true presses Enter after. Works on React/Vue inputs. Returns what changed (e.g. suggestions).',
+    schema: { text: { type: 'string' }, field: { type: 'string', description: 'label, placeholder or name of the field' }, ...tgt, clear: { type: 'boolean' }, submit: { type: 'boolean' }, tab: { type: 'string' } }, required: ['text'],
     async run(a) {
-      const p = await getPage(a.tab), sel = target(a);
-      if (sel) {
-        await p.click(sel);
-        if (a.clear) await p.eval(`(() => { const e = document.querySelector(${JSON.stringify(sel)}); if (e && 'value' in e) { e.select?.(); } else if (e) { const r = document.createRange(); r.selectNodeContents(e); getSelection().removeAllRanges(); getSelection().addRange(r); } })()`);
-      }
-      await p.type(a.text);
-      if (a.submit) { await p.key('Enter'); await new Promise(r => setTimeout(r, 600)); await settle(p); }
-      return a.submit ? 'typed and submitted. ' + await describe(p) : 'typed';
+      const spec = specOf(a.ref, a.selector, a.field);
+      const p = await getPage(a.tab);
+      return act(p, async () => {
+        if (spec) { const t = await locate(p, spec); await p.mouse(t.x, t.y); await sleep(80); }
+        const desc = await p.eval(inPage('window.__cdp.focusField()'));
+        if (a.clear) await p.eval(inPage('window.__cdp.clearField()'));
+        await p.type(a.text);
+        let how = '';
+        const v = await p.eval('window.__cdp.value()').catch(() => null);
+        if (v != null && !v.includes(a.text)) { await p.eval(`window.__cdp.setValue(${JSON.stringify(a.text)}, ${!!a.clear})`); how = ' (set directly: the field ignored typed input)'; }
+        if (a.submit) { await p.key('Enter'); return `typed into ${desc} and pressed Enter${how}`; }
+        return `typed into ${desc}${how}`;
+      });
+    },
+  },
+  browser_select: {
+    description: 'Choose an option in a dropdown: native <select> or a custom one (combobox, react-select, menu). Pick the dropdown by `field` (its label), `ref` or `selector`; `option` is the visible option text (or value).',
+    schema: { option: { type: 'string' }, field: { type: 'string', description: 'label of the dropdown' }, ...tgt, tab: { type: 'string' } }, required: ['option'],
+    async run(a) {
+      const spec = specOf(a.ref, a.selector, a.field);
+      if (!spec) throw new Error('give field, ref or selector of the dropdown');
+      const p = await getPage(a.tab);
+      const findOption = async () => {
+        let o; const end = Date.now() + 1500;
+        do { o = await p.eval(inPage(`window.__cdp.option(${JSON.stringify(a.option)})`)).catch(() => ({ missing: true })); if (o.x != null) return o; await sleep(250); } while (Date.now() < end);
+        return o;
+      };
+      return act(p, async () => {
+        const t = await locate(p, spec);
+        const n = await p.eval(`window.__cdp.selectNative(${JSON.stringify(a.option)})`);
+        if (n.chosen) return `chose "${n.chosen}" in ${t.desc}`;
+        if (n.error) throw new Error(`No option "${a.option}" in ${t.desc}. Options: ${n.options.map(o => `"${o}"`).join(', ')}`);
+        await p.mouse(t.x, t.y); await settle(p, 2500);
+        let o = await p.eval(inPage(`window.__cdp.option(${JSON.stringify(a.option)})`)).catch(() => ({ missing: true }));
+        if (o.x == null && await p.eval(inPage(`(() => { const a = window.__cdp.deepActive(); return !!a && a.matches('input,[contenteditable=true],[contenteditable=""],[role=combobox]'); })()`))) {
+          await p.type(a.option); await settle(p, 2500); o = await findOption(); // a searchable dropdown: filter first
+        } else if (o.x == null) o = await findOption();
+        if (o.x == null) throw new Error(`Opened ${t.desc} but found no option "${a.option}".` + (o.seen?.length ? ` Options shown: ${o.seen.map(x => `"${x}"`).join(', ')}.` : ' No option list appeared; try browser_click on it, then browser_read.'));
+        await p.mouse(o.x, o.y);
+        return `chose ${o.desc} in ${t.desc}`;
+      });
+    },
+  },
+  browser_upload: {
+    description: 'Upload local files into the page. Give the upload button or file field by `text`, `ref` or `selector` (it answers the file picker without showing it); with none it uses the page\'s only file field. `files` are absolute paths.',
+    schema: { files: { type: 'array', items: { type: 'string' } }, text: { type: 'string', description: 'visible label of the upload button or field' }, ...tgt, tab: { type: 'string' } }, required: ['files'],
+    async run(a) {
+      const files = [].concat(a.files || []).map(f => path.resolve(String(f)));
+      if (!files.length) throw new Error('give files');
+      const missing = files.filter(f => !fs.existsSync(f));
+      if (missing.length) throw new Error(`file not found: ${missing.join(', ')}`);
+      const names = files.map(f => path.basename(f)).join(', ');
+      const spec = specOf(a.ref, a.selector, a.text);
+      const p = await getPage(a.tab);
+      const direct = async (desc, multiple) => {
+        const n = await setFiles(p, files);
+        return `attached ${names} to ${desc}${n != null ? ` (${n} file${n === 1 ? '' : 's'} on the field)` : ''}${files.length > 1 && multiple === false ? ' (warning: the field takes one file)' : ''}`;
+      };
+      return act(p, async () => {
+        const info = await p.eval(inPage(`window.__cdp.fileInput(${JSON.stringify(spec)})`));
+        if (info.missing) throw new Error(await notFound(p, spec, null));
+        if (info.direct) return direct(info.desc, info.multiple);
+        if (info.click) {
+          const t = await locate(p, spec);
+          const c = await browser();
+          await p.send('Page.enable').catch(() => {});
+          await p.send('Page.setInterceptFileChooserDialog', { enabled: true });
+          try {
+            const ev = waitEvent(c, 'Page.fileChooserOpened', { sessionId: p.sessionId, timeout: 5000 }).catch(() => null);
+            if (c.viaRelay) await sleep(400); // let the relay's event poll start before the click
+            await p.mouse(t.x, t.y);
+            const e = await ev;
+            if (e?.backendNodeId) {
+              await p.send('DOM.setFileInputFiles', { files, backendNodeId: e.backendNodeId });
+              return `attached ${names} through the file picker of ${t.desc}`;
+            }
+          } finally { await p.send('Page.setInterceptFileChooserDialog', { enabled: false }).catch(() => {}); }
+          const again = await p.eval(inPage('window.__cdp.fileInput(null)'));
+          if (again.direct) return direct(again.desc, again.multiple);
+          throw new Error(`Clicked ${t.desc} but no file picker opened and there is no single file field (${again.many || 0} found). Give the ref of the right field from browser_read.`);
+        }
+        if (info.none) throw new Error('No file field on the page. Give the upload button by text or ref; it is clicked and its file picker answered.');
+        throw new Error(`${info.many} file fields on the page (${info.list.join('; ')}). Pick one with ref, selector or text.`);
+      });
     },
   },
   browser_key: {
-    description: 'Press a key in the page: Enter, Tab, Escape, Backspace, ArrowDown, ArrowUp, or a letter. modifiers: 1 Alt, 2 Ctrl, 4 Meta, 8 Shift.',
+    description: 'Press a key in the page: Enter, Tab, Escape, Backspace, ArrowDown, ArrowUp, or a letter. modifiers: 1 Alt, 2 Ctrl, 4 Meta, 8 Shift. Returns what changed.',
     schema: { key: { type: 'string' }, modifiers: { type: 'number' }, tab: { type: 'string' } }, required: ['key'],
-    async run({ key, modifiers = 0, tab }) { await (await getPage(tab)).key(key, modifiers); return 'pressed ' + key; },
+    async run({ key, modifiers = 0, tab }) {
+      const p = await getPage(tab);
+      return act(p, async () => { await p.key(key, modifiers); return 'pressed ' + key; });
+    },
   },
   browser_scroll: {
-    description: 'Scroll the page by a number of screens (negative = up), or to an element (ref/selector).',
-    schema: { screens: { type: 'number' }, ref: { type: 'number' }, selector: { type: 'string' }, tab: { type: 'string' } },
+    retry: true,
+    description: 'Scroll the page by a number of screens (negative = up), or to an element (text, ref or selector).',
+    schema: { screens: { type: 'number' }, text: { type: 'string' }, ...tgt, tab: { type: 'string' } },
     async run(a) {
-      const p = await getPage(a.tab), sel = target(a);
-      const y = await p.eval(sel ? `(document.querySelector(${JSON.stringify(sel)})?.scrollIntoView({ block: 'center' }), scrollY)` : `(scrollBy(0, innerHeight * ${+a.screens || 1}), scrollY)`);
+      const p = await getPage(a.tab), spec = specOf(a.ref, a.selector, a.text);
+      if (spec) { const t = await locate(p, spec, { allowCovered: true }); return `scrolled to ${t.desc}`; }
+      const y = await p.eval(`(scrollBy(0, innerHeight * ${+a.screens || 1}), scrollY)`);
       return `scrolled, y=${Math.round(y)}`;
     },
   },
   browser_wait: {
-    description: 'Wait until text appears on the page or a CSS selector matches (default timeout 15 s).',
-    schema: { text: { type: 'string' }, selector: { type: 'string' }, timeout_ms: { type: 'number' }, tab: { type: 'string' } },
-    async run({ text, selector, timeout_ms = 15000, tab }) {
+    retry: true,
+    description: 'Wait until text appears (or, with gone:true, disappears, e.g. "Uploading") or a CSS selector matches. Default timeout 15 s.',
+    schema: { text: { type: 'string' }, selector: { type: 'string' }, gone: { type: 'boolean' }, timeout_ms: { type: 'number' }, tab: { type: 'string' } },
+    async run({ text, selector, gone, timeout_ms = 15000, tab }) {
+      if (!text && !selector) throw new Error('give text or selector');
       const p = await getPage(tab);
-      const cond = selector ? `!!document.querySelector(${JSON.stringify(selector)})` : `document.body.innerText.includes(${JSON.stringify(text || '')})`;
-      await p.waitFor(cond, Math.min(+timeout_ms || 15000, 120000));
-      return 'found';
+      const has = selector ? `!!(document.querySelector(${JSON.stringify(selector)}) || (window.__cdp && window.__cdp.all(${JSON.stringify(selector)}).length))`
+        : `document.body.innerText.toLowerCase().includes(${JSON.stringify(text.toLowerCase())})`;
+      const ms = Math.min(+timeout_ms || 15000, 120000), end = Date.now() + ms;
+      while (Date.now() < end) {
+        const v = await p.eval(inPage(has)).catch(() => null);
+        if (v !== null && !!v !== !!gone) return gone ? 'gone' : 'found';
+        await sleep(250);
+      }
+      const what = text ? `"${text}"` : selector;
+      let msg = `${what} ${gone ? 'was still there' : 'did not appear'} after ${Math.round(ms / 1000)} s. Page now: ${await describe(p)}`;
+      if (text && !gone) { const near = await p.eval(inPage(`window.__cdp.near(${JSON.stringify(text)})`)).catch(() => []); if (near.length) msg += `\nSimilar on the page: ${near.map(n => `"${n}"`).join(', ')}`; }
+      throw new Error(msg);
     },
   },
   browser_screenshot: {
-    description: 'Screenshot of what the tab shows (JPEG, scaled to at most 1280 px wide). Costs far more tokens than browser_read; use it only when layout or images matter.',
-    schema: { tab: { type: 'string' }, full_page: { type: 'boolean' } },
-    async run({ tab, full_page }) {
-      const p = await getPage(tab);
+    retry: true,
+    description: 'Screenshot (JPEG) of the visible tab, the full page, or one element (text, ref or selector). `width` caps the image width (default 1280; 800 is often enough and costs fewer tokens). Costs far more than browser_read; use it when layout or images matter.',
+    schema: { text: { type: 'string' }, ...tgt, width: { type: 'number' }, full_page: { type: 'boolean' }, tab: { type: 'string' } },
+    async run(a) {
+      const p = await getPage(a.tab), spec = specOf(a.ref, a.selector, a.text);
+      const maxW = Math.max(200, Math.min(+a.width || 1280, 2000));
       const m = await p.send('Page.getLayoutMetrics');
-      const vw = m.cssLayoutViewport.clientWidth, vh = full_page ? Math.min(m.cssContentSize.height, 8000) : m.cssLayoutViewport.clientHeight;
-      const scale = Math.min(1, 1280 / vw);
-      const { data } = await p.send('Page.captureScreenshot', { format: 'jpeg', quality: 70, captureBeyondViewport: !!full_page,
-        clip: { x: 0, y: full_page ? 0 : m.cssLayoutViewport.pageY, width: vw, height: vh, scale } });
+      let clip;
+      if (spec) {
+        await locate(p, spec, { allowCovered: true });
+        const r = await p.eval(`(() => { const b = window.__cdp.last.getBoundingClientRect(); return { x: Math.max(0, b.x + scrollX - 8), y: Math.max(0, b.y + scrollY - 8), width: b.width + 16, height: Math.min(b.height + 16, 8000) }; })()`);
+        clip = r;
+      } else {
+        const vw = m.cssLayoutViewport.clientWidth;
+        clip = { x: a.full_page ? 0 : m.cssLayoutViewport.pageX, y: a.full_page ? 0 : m.cssLayoutViewport.pageY, width: vw, height: a.full_page ? Math.min(m.cssContentSize.height, 8000) : m.cssLayoutViewport.clientHeight };
+      }
+      const scale = Math.min(1, maxW / clip.width);
+      const { data } = await p.send('Page.captureScreenshot', { format: 'jpeg', quality: 70, captureBeyondViewport: !!(a.full_page || spec), clip: { ...clip, scale } });
+      p.lastShot = { x0: clip.x, y0: clip.y, scale }; // lets browser_mouse take x,y in this image's pixels
       return { image: data };
     },
   },
   browser_eval: {
-    description: 'Run JavaScript in the page and return the JSON result (awaits promises). For reading data the other tools miss.',
+    description: 'Run JavaScript in the page and return the JSON result. Top-level await works. For reading data the other tools miss.',
     schema: { js: { type: 'string' }, tab: { type: 'string' } }, required: ['js'],
     async run({ js, tab }) {
-      const v = await (await getPage(tab)).eval(js);
+      const p = await getPage(tab);
+      acted = true;
+      const run = async expression => {
+        const r = await guarded(p, p.send('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true, userGesture: true, replMode: true }));
+        if (r === 'DIALOG') throw new Error(`The code opened a dialog. ${dialogNote(p)}`);
+        return r;
+      };
+      let r = await run(js);
+      // a const/let that clashes with one of the page's own globals: run the code in its own block instead
+      if (/has already been declared/.test(r.exceptionDetails?.exception?.description || '')) r = await run(`{
+${js}
+}`);
+      if (r.exceptionDetails) throw new Error('page error: ' + (r.exceptionDetails.exception?.description || r.exceptionDetails.text));
+      const v = r.result.value;
       const s = typeof v === 'string' ? v : JSON.stringify(v, null, 1);
       return s === undefined ? 'undefined' : s.length > 20000 ? s.slice(0, 20000) + `\n[cut, ${s.length} chars]` : s;
+    },
+  },
+  browser_mouse: {
+    description: 'Mouse actions beyond a plain click: hover (menus, tooltips), double, right (custom context menus; the native menu is suppressed), drag (sliders, sortable lists, drag-and-drop), or click at x,y. Target by text/ref/selector, or x,y = pixel in the last browser_screenshot image. Drag goes to to_text/to_ref/to_selector or by by_x/by_y CSS px.',
+    schema: {
+      action: { type: 'string', enum: ['hover', 'double', 'right', 'drag', 'click'] }, text: { type: 'string' }, ...tgt,
+      x: { type: 'number' }, y: { type: 'number' }, to_text: { type: 'string' }, to_ref: { type: 'number' }, to_selector: { type: 'string' },
+      by_x: { type: 'number' }, by_y: { type: 'number' }, tab: { type: 'string' },
+    }, required: ['action'],
+    async run(a) {
+      const p = await getPage(a.tab);
+      const point = async (ref, selector, text, x, y) => {
+        const spec = specOf(ref, selector, text);
+        if (spec) return locate(p, spec, { allowCovered: a.action !== 'click' });
+        if (x == null || y == null) throw new Error('give a target (text, ref or selector) or x and y');
+        const s = p.lastShot || { x0: 0, y0: 0, scale: 1, viewport: true };
+        const scroll = await p.eval('[scrollX, scrollY]');
+        const vx = s.viewport ? x : s.x0 + x / s.scale - scroll[0], vy = s.viewport ? y : s.y0 + y / s.scale - scroll[1];
+        const desc = await p.eval(inPage(`(() => { const el = document.elementFromPoint(${vx}, ${vy}); window.__cdp.last = el; return window.__cdp.describe(el); })()`));
+        return { x: vx, y: vy, desc: `${desc} at (${Math.round(vx)}, ${Math.round(vy)})` };
+      };
+      const ev = (type, x, y, extra = {}) => p.send('Input.dispatchMouseEvent', { type, x, y, ...extra });
+      return act(p, async () => {
+        const f = await point(a.ref, a.selector, a.text, a.x, a.y);
+        if (a.action === 'hover') { await ev('mouseMoved', f.x, f.y); return `hovering ${f.desc}`; }
+        if (a.action === 'click') { await p.mouse(f.x, f.y); return `clicked ${f.desc}`; }
+        if (a.action === 'double') {
+          await ev('mouseMoved', f.x, f.y);
+          for (const n of [1, 2]) { await ev('mousePressed', f.x, f.y, { button: 'left', clickCount: n }); await ev('mouseReleased', f.x, f.y, { button: 'left', clickCount: n }); }
+          return `double-clicked ${f.desc}`;
+        }
+        if (a.action === 'right') {
+          // runs after the page's own handlers: if none of them took the event, block the browser's native menu
+          await p.eval(`addEventListener('contextmenu', e => { window.__cdpNative = !e.defaultPrevented; e.preventDefault(); }, { once: true })`);
+          await ev('mouseMoved', f.x, f.y);
+          await ev('mousePressed', f.x, f.y, { button: 'right', clickCount: 1 }); await ev('mouseReleased', f.x, f.y, { button: 'right', clickCount: 1 });
+          const native = await p.eval('window.__cdpNative').catch(() => false);
+          return `right-clicked ${f.desc}${native ? ' (the page has no custom menu here; the browser menu was suppressed)' : ''}`;
+        }
+        // drag
+        const html5 = await p.eval('!!(window.__cdp.last && window.__cdp.last.closest && window.__cdp.last.closest("[draggable=true]"))').catch(() => false);
+        await p.eval('window.__cdp.dragFrom = window.__cdp.last');
+        let to;
+        if (a.by_x != null || a.by_y != null) to = { x: f.x + (+a.by_x || 0), y: f.y + (+a.by_y || 0), desc: `(${+a.by_x || 0}, ${+a.by_y || 0}) px away` };
+        else {
+          to = await point(a.to_ref, a.to_selector, a.to_text, null, null);
+          const b = await p.eval('(() => { const r = window.__cdp.dragFrom.getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 }; })()');
+          f.x = b.x; f.y = b.y; // the source may have moved when the target was scrolled into view
+        }
+        const steps = 12;
+        if (html5) {
+          const c = await browser();
+          await p.send('Input.setInterceptDrags', { enabled: true });
+          try {
+            const got = waitEvent(c, 'Input.dragIntercepted', { sessionId: p.sessionId, timeout: 3000 }).catch(() => null);
+            if (c.viaRelay) await sleep(400);
+            await ev('mouseMoved', f.x, f.y); await ev('mousePressed', f.x, f.y, { button: 'left', clickCount: 1 });
+            for (let i = 1; i <= 3; i++) await ev('mouseMoved', f.x + i * 4, f.y + i * 4, { button: 'left', buttons: 1 });
+            const e = await got;
+            if (e?.data) {
+              for (const type of ['dragEnter', 'dragOver', 'drop']) await p.send('Input.dispatchDragEvent', { type, x: to.x, y: to.y, data: e.data });
+              await ev('mouseReleased', to.x, to.y, { button: 'left', clickCount: 1 });
+              return `dragged ${f.desc} to ${to.desc} (drag and drop)`;
+            }
+            await ev('mouseReleased', f.x, f.y, { button: 'left', clickCount: 1 });
+          } finally { await p.send('Input.setInterceptDrags', { enabled: false }).catch(() => {}); }
+        }
+        await ev('mouseMoved', f.x, f.y); await ev('mousePressed', f.x, f.y, { button: 'left', clickCount: 1 });
+        for (let i = 1; i <= steps; i++) { await ev('mouseMoved', f.x + (to.x - f.x) * i / steps, f.y + (to.y - f.y) * i / steps, { button: 'left', buttons: 1 }); await sleep(16); }
+        await ev('mouseReleased', to.x, to.y, { button: 'left', clickCount: 1 });
+        return `dragged ${f.desc} to ${to.desc}`;
+      });
+    },
+  },
+  browser_dialog: {
+    description: 'Answer a JavaScript alert/confirm/prompt or "Leave site?" dialog that paused the page: accept (OK) or dismiss (Cancel); `text` answers a prompt.',
+    schema: { action: { type: 'string', enum: ['accept', 'dismiss'] }, text: { type: 'string' }, tab: { type: 'string' } }, required: ['action'],
+    async run({ action, text, tab }) {
+      const p = await getPage(tab);
+      if (!p.state?.dialog) return 'no dialog is open';
+      const d = p.state.dialog;
+      await p.send('Page.handleJavaScriptDialog', { accept: action === 'accept', ...(text != null ? { promptText: text } : {}) });
+      p.state.dialog = null;
+      await guarded(p, settle(p));
+      return `${action === 'accept' ? 'accepted' : 'dismissed'} the ${d.type} "${String(d.message).slice(0, 120)}"\n${await describe(p)}`;
+    },
+  },
+  browser_logs: {
+    retry: true,
+    description: "The tab's console messages and errors (kind: console) or network requests (kind: network) since this server attached to it. errors_only keeps errors/warnings or failed/4xx/5xx requests; pattern filters by text or URL; body_for returns the response body of the latest request whose URL contains it.",
+    schema: { kind: { type: 'string', enum: ['console', 'network'] }, errors_only: { type: 'boolean' }, pattern: { type: 'string' }, body_for: { type: 'string' }, limit: { type: 'number' }, clear: { type: 'boolean' }, tab: { type: 'string' } }, required: ['kind'],
+    async run(a) {
+      const p = await getPage(a.tab), s = p.state, limit = Math.max(1, Math.min(+a.limit || 30, 200));
+      const re = a.pattern ? new RegExp(a.pattern.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i') : null;
+      const since = `since ${new Date(s.since).toLocaleTimeString()} (reload the page to capture its load)`;
+      if (a.kind === 'console') {
+        let list = s.console.filter(e => (!a.errors_only || /error|warn|assert/.test(e.level)) && (!re || re.test(e.text) || re.test(e.where)));
+        const total = list.length; list = list.slice(-limit);
+        if (a.clear) s.console.length = 0;
+        if (!total) return `no ${a.errors_only ? 'errors or warnings' : 'console messages'} ${since}`;
+        return `${total} message${total > 1 ? 's' : ''} ${since}${total > list.length ? `, last ${list.length}` : ''}:\n` + list.map(e => `[${e.level}] ${e.text.slice(0, 300)}${e.where ? `  (${e.where})` : ''}`).join('\n');
+      }
+      const all = [...s.net.values()];
+      if (a.body_for) {
+        const r = all.filter(r => r.url.includes(a.body_for) && r.done && !r.failed).pop();
+        if (!r) return `no finished request with "${a.body_for}" in its URL ${since}`;
+        const b = await p.send('Network.getResponseBody', { requestId: r.id }).catch(e => ({ error: e.message }));
+        if (b.error) return `${r.method} ${r.status} ${r.url}\nbody not available (${b.error})`;
+        const body = b.base64Encoded ? `[binary, ${Buffer.from(b.body, 'base64').length} bytes]` : b.body;
+        return `${r.method} ${r.status} ${r.mime || ''} ${r.url}\n${body.length > 8000 ? body.slice(0, 8000) + `\n[cut, ${body.length} chars]` : body}`;
+      }
+      let list = all.filter(r => (!a.errors_only || r.failed || r.status >= 400) && (!re || re.test(r.url)));
+      const total = list.length; list = list.slice(-limit);
+      if (a.clear) s.net.clear();
+      if (!total) return `no ${a.errors_only ? 'failed requests' : 'requests'} ${since}`;
+      const kb = n => n == null ? '' : n > 1e6 ? (n / 1e6).toFixed(1) + ' MB' : (n / 1e3).toFixed(1) + ' KB';
+      return `${total} request${total > 1 ? 's' : ''} ${since}${total > list.length ? `, last ${list.length}` : ''}:\n` +
+        list.map(r => `${r.method} ${r.failed ? 'FAILED ' + r.failed : r.status ?? 'pending'} ${r.type} ${kb(r.size)} ${r.url.slice(0, 160)}`.replace(/ +/g, ' ')).join('\n');
+    },
+  },
+  browser_viewport: {
+    description: 'Emulate a device in this tab and reload: iphone, android, tablet (size, pixel ratio, touch, mobile user agent), desktop, a custom width/height, or reset. Only this tab, only while the server is attached.',
+    schema: { device: { type: 'string', enum: ['iphone', 'android', 'tablet', 'desktop', 'reset'] }, width: { type: 'number' }, height: { type: 'number' }, mobile: { type: 'boolean' }, tab: { type: 'string' } },
+    async run(a) {
+      const p = await getPage(a.tab);
+      const D = {
+        iphone: { width: 390, height: 844, deviceScaleFactor: 3, mobile: true, ua: 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1', platform: 'iPhone' },
+        android: { width: 412, height: 915, deviceScaleFactor: 2.625, mobile: true, ua: 'Mozilla/5.0 (Linux; Android 15; Pixel 9) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Mobile Safari/537.36', platform: 'Android' },
+        tablet: { width: 820, height: 1180, deviceScaleFactor: 2, mobile: true, ua: 'Mozilla/5.0 (iPad; CPU OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1', platform: 'iPad' },
+        desktop: { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false },
+      };
+      const c = await browser();
+      if (a.device === 'reset' || (!a.device && !a.width)) {
+        await p.send('Emulation.clearDeviceMetricsOverride');
+        await p.send('Emulation.setTouchEmulationEnabled', { enabled: false });
+        await p.send('Emulation.setUserAgentOverride', { userAgent: (await c.send('Browser.getVersion')).userAgent });
+      } else {
+        const d = { ...(D[a.device] || { deviceScaleFactor: 1, mobile: !!a.mobile }) };
+        if (a.width) d.width = +a.width; if (a.height) d.height = +a.height; d.height ||= 900;
+        await p.send('Emulation.setDeviceMetricsOverride', { width: d.width, height: d.height, deviceScaleFactor: d.deviceScaleFactor, mobile: d.mobile });
+        await p.send('Emulation.setTouchEmulationEnabled', { enabled: d.mobile, maxTouchPoints: d.mobile ? 5 : 1 });
+        if (d.ua) await p.send('Emulation.setUserAgentOverride', { userAgent: d.ua, platform: d.platform });
+      }
+      await p.send('Page.reload');
+      await guarded(p, settle(p, 10000));
+      const v = await p.eval('[innerWidth, innerHeight, devicePixelRatio, matchMedia("(pointer: coarse)").matches]').catch(() => null);
+      const wide = v && a.device !== 'reset' && a.device !== 'desktop' && v[0] > (+a.width || D[a.device]?.width || 1e9) + 10;
+      return v ? `viewport now ${v[0]}x${v[1]} at ${+v[2].toFixed(2)}x pixels${v[3] ? ', touch' : ''}; page reloaded${wide ? `. The page lays out ${v[0]} px wide on this phone: it has no <meta name="viewport" content="width=device-width"> tag, so real phones zoom it out too` : ''}` : 'viewport set; page reloading';
+    },
+  },
+  browser_record: {
+    description: 'Record the tab as a video: start, do the steps, stop. Saves an .mp4 or .gif (by `file` extension; default ~/Videos/brave-cdp/<time>.mp4). Needs ffmpeg for the file; without it the frames are kept as JPEGs.',
+    schema: { action: { type: 'string', enum: ['start', 'stop'] }, file: { type: 'string' }, width: { type: 'number', description: 'max width, default 1280' }, tab: { type: 'string' } }, required: ['action'],
+    async run(a) {
+      const p = await getPage(a.tab), s = p.state;
+      if (a.action === 'start') {
+        if (s.rec) return 'already recording';
+        const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'brave-cdp-rec-'));
+        s.rec = { dir, frames: [], started: Date.now(), file: a.file };
+        const w = Math.max(320, Math.min(+a.width || 1280, 1920));
+        await p.send('Page.startScreencast', { format: 'jpeg', quality: 85, maxWidth: w, maxHeight: Math.round(w * 1.5), everyNthFrame: 1 });
+        return 'recording; run the steps, then browser_record stop';
+      }
+      const r = s.rec; if (!r) return 'not recording';
+      await p.send('Page.stopScreencast').catch(() => {});
+      await sleep(300); s.rec = null;
+      if (!r.frames.length) return 'no frames were captured (nothing changed on screen?)';
+      const out = path.resolve(r.file || a.file || path.join(os.homedir(), 'Videos', 'brave-cdp', `rec-${new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19)}.mp4`));
+      fs.mkdirSync(path.dirname(out), { recursive: true });
+      // frames only arrive when the screen changes: give each one its real on-screen time
+      const lines = [];
+      r.frames.forEach((f, i) => { const next = r.frames[i + 1]?.t ?? Math.max(f.t + 1000, Date.now()); lines.push(`file '${f.f.replace(/\\/g, '/')}'`, `duration ${Math.max(0.04, (next - f.t) / 1000).toFixed(3)}`); });
+      lines.push(`file '${r.frames.at(-1).f.replace(/\\/g, '/')}'`);
+      fs.writeFileSync(path.join(r.dir, 'list.txt'), lines.join('\n'));
+      const gif = /\.gif$/i.test(out);
+      const vf = gif ? 'fps=12,scale=trunc(min(iw\\,960)/2)*2:-2:flags=lanczos,split[a][b];[a]palettegen=stats_mode=diff[p];[b][p]paletteuse=dither=bayer'
+        : 'fps=30,scale=trunc(iw/2)*2:trunc(ih/2)*2,format=yuv420p';
+      const ff = spawnSync('ffmpeg', ['-y', '-loglevel', 'error', '-f', 'concat', '-safe', '0', '-i', path.join(r.dir, 'list.txt'), '-vf', vf, ...(gif ? [] : ['-c:v', 'libx264', '-crf', '23', '-movflags', '+faststart']), out], { encoding: 'utf8' });
+      const secs = ((r.frames.at(-1).t - r.frames[0].t) / 1000 + 1).toFixed(1);
+      if (ff.error || ff.status !== 0) return `${r.frames.length} frames (${secs} s) kept in ${r.dir}; making the ${gif ? 'GIF' : 'video'} failed: ${ff.error ? 'ffmpeg is not installed' : ff.stderr.trim().slice(0, 300)}`;
+      fs.rmSync(r.dir, { recursive: true, force: true });
+      return `saved ${out} (${secs} s, ${r.frames.length} frames, ${(fs.statSync(out).size / 1e6).toFixed(2)} MB)`;
+    },
+  },
+  browser_download: {
+    description: 'Download a file: clicks the link/button (text, ref or selector) or opens `url`, waits until the file is complete, and saves it into `folder` (default ~/Downloads) under its own name. Returns the path.',
+    schema: { text: { type: 'string' }, ...tgt, url: { type: 'string' }, folder: { type: 'string' }, timeout_ms: { type: 'number' }, tab: { type: 'string' } },
+    async run(a) {
+      const spec = specOf(a.ref, a.selector, a.text);
+      if (!spec && !a.url) throw new Error('give text, ref or selector of the download link, or url');
+      const p = await getPage(a.tab), c = await browser();
+      const dir = path.resolve(a.folder || path.join(os.homedir(), 'Downloads'));
+      fs.mkdirSync(dir, { recursive: true });
+      await c.send('Browser.setDownloadBehavior', { behavior: 'allowAndName', downloadPath: dir, eventsEnabled: true });
+      try {
+        const begin = waitEvent(c, 'Browser.downloadWillBegin', { timeout: 20000 });
+        begin.catch(() => {});
+        if (c.viaRelay) await sleep(400);
+        acted = true;
+        if (spec) { const t = await locate(p, spec); await p.mouse(t.x, t.y); }
+        else await p.send('Page.navigate', { url: a.url });
+        const b = await begin.catch(() => { throw new Error('no download started within 20 s (the link may open a page instead: try browser_click and browser_read)'); });
+        const done = await waitEvent(c, 'Browser.downloadProgress', { filter: e => e.guid === b.guid && (e.state === 'completed' || e.state === 'canceled'), timeout: Math.min(+a.timeout_ms || 300000, 1800000) });
+        if (done.state === 'canceled') throw new Error(`the download of ${b.suggestedFilename} was canceled`);
+        const name = (b.suggestedFilename || 'download').replace(/[\\/:*?"<>|]/g, '_');
+        let final = path.join(dir, name);
+        for (let i = 1; fs.existsSync(final); i++) final = path.join(dir, name.replace(/(\.[^.]*)?$/, ` (${i})$1`));
+        fs.renameSync(path.join(dir, b.guid), final);
+        return `saved ${final} (${(fs.statSync(final).size / 1e3).toFixed(1)} KB) from ${b.url.slice(0, 120)}`;
+      } finally { await c.send('Browser.setDownloadBehavior', { behavior: 'default', eventsEnabled: false }).catch(() => {}); }
+    },
+  },
+  browser_batch: {
+    description: 'Run several browser tool calls in one go, e.g. [{"tool":"browser_type","args":{...}},{"tool":"browser_click","args":{...}}]. Stops at the first error unless continue_on_error. Saves round trips on multi-step forms.',
+    schema: { steps: { type: 'array', items: { type: 'object', properties: { tool: { type: 'string' }, args: { type: 'object' } }, required: ['tool'] } }, continue_on_error: { type: 'boolean' } }, required: ['steps'],
+    async run({ steps, continue_on_error }) {
+      const out = [];
+      for (const [i, s] of (steps || []).entries()) {
+        const name = String(s.tool || '').replace(/^mcp__brave-cdp__/, ''), t = TOOLS[name];
+        if (!t || name === 'browser_batch') { out.push(`${i + 1}. ${name}: unknown tool`); if (!continue_on_error) break; continue; }
+        try {
+          const r = await runTool(name, t, s.args || {});
+          out.push(`${i + 1}. ${name}: ${r?.image ? '[screenshot taken; call browser_screenshot on its own to see it]' : String(r)}`);
+        } catch (e) {
+          out.push(`${i + 1}. ${name} FAILED: ${plain(e)}`);
+          if (!continue_on_error) { out.push(`stopped; ${steps.length - i - 1} step(s) not run`); break; }
+        }
+      }
+      return out.join('\n');
     },
   },
   browser_show: {
@@ -179,12 +864,19 @@ const TOOLS = {
     async run({ tab }) { await (await getPage(tab)).show(); return 'shown on screen'; },
   },
   browser_close: {
+    retry: true,
     description: "Close a tab this server opened (a user's own tab is only detached, never closed).",
     schema: { tab: { type: 'string' } },
     async run({ tab }) {
       const id = (tab || current || '').toLowerCase(), p = pages.get(id);
-      if (!p) return 'not a tab this server holds';
-      await p.close(); pages.delete(id); if (current === id) current = [...pages.keys()].pop() || null;
+      if (!p && !owned.has(id)) return 'not a tab this server holds';
+      if (p && !p.attached) await p.close();
+      else if (owned.has(id)) { // ours, but re-attached after a reconnect: close the target itself
+        const c = await browser(), t = (await tabs(c)).find(x => sid(x.targetId) === id);
+        if (t) await c.send('Target.closeTarget', { targetId: t.targetId });
+      } else await p.close();
+      pages.delete(id); owned.delete(id);
+      if (current === id) current = [...pages.keys()].pop() || null;
       return 'closed';
     },
   },
@@ -206,6 +898,38 @@ const TOOLS = {
   },
 };
 
+// ---------- recovering from a dropped connection or a stale tab ----------
+// The browser or relay restarted (connection errors), or the tab navigated/was replaced (stale session):
+// reset what is cached and try once more, but only when nothing was done to the page yet, so an action
+// (click, type, upload...) never runs twice.
+const CONN = /fetch failed|forbidden|CDP connection closed|ECONNRESET|ECONNREFUSED|socket hang up|other side closed/i;
+const STALE = /Session with given id not found|No target with given id|Inspected target navigated or closed|Execution context was destroyed|Cannot find context with specified id|Target closed/i;
+// tools that still work while a JS dialog has paused the page
+const DIALOG_SAFE = new Set(['browser_dialog', 'browser_tabs', 'browser_logs', 'browser_close', 'browser_open', 'browser_record', 'browser_batch', 'browser_extension']);
+async function runTool(name, t, args) {
+  const held = pages.get((args.tab || current || '').toLowerCase());
+  if (held?.state?.dialog && !DIALOG_SAFE.has(name)) throw new Error(dialogNote(held));
+  acted = false;
+  try { return await t.run(args); }
+  catch (e) {
+    const conn = CONN.test(e.message), stale = STALE.test(e.message);
+    if (!(conn || stale) || (acted && !t.retry)) throw e;
+    if (conn) { try { cdp?.close(); } catch {} cdp = null; pages.clear(); }
+    else pages.delete((args.tab || current || '').toLowerCase());
+    log('retrying once after: ' + e.message);
+    await sleep(conn ? 800 : 200);
+    acted = false;
+    return t.run(args);
+  }
+}
+function plain(e) {
+  const m = e.message;
+  if (/Could not connect|DevToolsActivePort|No debuggable browser/i.test(m)) return `${m}\nIs the browser open with remote debugging on (brave://inspect/#remote-debugging), and was the "Allow remote debugging?" prompt accepted?`;
+  if (CONN.test(m)) return `Lost the connection to the browser (${m}). If it was restarted, accept its "Allow remote debugging?" prompt, then try again.`;
+  if (STALE.test(m)) return `The tab changed or closed while working on it (${m}). Run browser_tabs, then try again.`;
+  return m.replace(/^page eval: /, 'page error: ');
+}
+
 // ---------- MCP over stdio (newline-delimited JSON-RPC) ----------
 const send = msg => process.stdout.write(JSON.stringify(msg) + '\n');
 const reply = (id, result) => send({ jsonrpc: '2.0', id, result });
@@ -217,7 +941,7 @@ async function handle(m) {
     protocolVersion: m.params?.protocolVersion || '2025-06-18',
     capabilities: { tools: {} },
     serverInfo: { name: 'brave-cdp', version: VERSION },
-    instructions: "Tools for the user's own logged-in browser. Pages open hidden in an off-screen window, so the user can keep working. Prefer browser_read (text + numbered elements) over screenshots. Ask before sending messages, posting, buying, deleting, or submitting forms.",
+    instructions: "Tools for the user's own logged-in browser. Pages open hidden in an off-screen window, so the user can keep working. Prefer browser_read (text + numbered elements) over screenshots; target elements by their visible text when you can. Click, type, select and upload report what changed, so a browser_read after each step is rarely needed. Ask before sending messages, posting, buying, deleting, or submitting forms.",
   });
   if (m.method === 'ping') return reply(m.id, {});
   if (m.method === 'tools/list') return reply(m.id, {
@@ -227,13 +951,10 @@ async function handle(m) {
     const t = TOOLS[m.params?.name];
     if (!t) return fail(m.id, -32602, 'unknown tool ' + m.params?.name);
     try {
-      const out = await t.run(m.params.arguments || {});
+      const out = await runTool(m.params.name, t, m.params.arguments || {});
       return reply(m.id, { content: [out?.image ? { type: 'image', data: out.image, mimeType: 'image/jpeg' } : { type: 'text', text: String(out) }] });
     } catch (e) {
-      const msg = /Could not connect|ECONNREFUSED|DevToolsActivePort/i.test(e.message)
-        ? `${e.message}\nIs the browser open with remote debugging on (brave://inspect/#remote-debugging), and was the "Allow remote debugging?" prompt accepted?`
-        : e.message;
-      return reply(m.id, { content: [{ type: 'text', text: msg }], isError: true });
+      return reply(m.id, { content: [{ type: 'text', text: plain(e) }], isError: true });
     }
   }
   fail(m.id, -32601, 'method not found: ' + m.method);
