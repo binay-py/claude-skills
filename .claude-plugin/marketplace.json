@@ -23,11 +23,15 @@
         "./skills/claude-token-audit",
         "./skills/cws-extension-check",
         "./skills/env-doctor",
+        "./skills/event-recap-video",
+        "./skills/freelance-proposal",
+        "./skills/gif-maker",
         "./skills/itch-html5-package",
         "./skills/lean",
         "./skills/link-preview-check",
         "./skills/mcp-audit",
         "./skills/package-guard",
+        "./skills/promo-video",
         "./skills/pwa-check",
         "./skills/read-guard",
         "./skills/readme-upgrade",
@@ -35,8 +39,9 @@
         "./skills/secret-commit-guard",
         "./skills/session-handoff",
         "./skills/site-qa",
-        "./skills/skill-roi",
-        "./skills/visual-diff"
+        "./skills/thumbnail-maker",
+        "./skills/visual-diff",
+        "./skills/skill-roi"
       ]
     }
   ]
