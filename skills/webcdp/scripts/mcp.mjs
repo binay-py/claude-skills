@@ -11,7 +11,7 @@ import path from 'node:path';
 import { connect, page, tabs, waitEvent } from './cdp.mjs';
 import { extensions, formatErrors } from './ext.mjs';
 
-const VERSION = '1.3.1';
+const VERSION = '1.3.2';
 let cdp = null;
 const pages = new Map();     // short id -> page object (tabs this server opened or attached to)
 const owned = new Set();     // short ids of tabs this server opened (closed, not just detached, by browser_close)
