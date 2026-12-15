@@ -19,6 +19,7 @@
   <button onclick="document.getElementById('dlg').hidden = true">Cancel</button></div>
 <section><label>Email <input id="email" name="email"></label>
   <label>Nickname <input id="react" placeholder="Nickname"></label></section>
+<section><div id="sticky" onmousedown="event.preventDefault()" style="border:1px solid #ccc;padding:4px"><div id="stickyed" contenteditable="true" role="textbox" aria-label="Sticky note" style="min-height:20px"></div></div></section>
 <section><label>Country <select id="country"><option value="">Pick one</option><option value="np">Nepal</option><option value="in">India</option></select></label></section>
 <section><span id="plan-label">Plan</span>
   <div role="combobox" aria-labelledby="plan-label" tabindex="0" id="plan" onclick="document.getElementById('plans').hidden = false">Choose plan</div>

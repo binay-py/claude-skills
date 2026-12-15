@@ -11,7 +11,7 @@ import path from 'node:path';
 import { connect, page, tabs, waitEvent } from './cdp.mjs';
 import { extensions, formatErrors } from './ext.mjs';
 
-const VERSION = '1.3.0';
+const VERSION = '1.3.1';
 let cdp = null;
 const pages = new Map();     // short id -> page object (tabs this server opened or attached to)
 const owned = new Set();     // short ids of tabs this server opened (closed, not just detached, by browser_close)
@@ -114,7 +114,7 @@ async function guarded(p, promise) {
 // ---------- in-page helpers (installed once per document as window.__cdp) ----------
 // Written as a real function and sent as its source text, so it is checked by node --check like any code.
 function installLib() {
-  if (window.__cdp && window.__cdp.v === 5) return;
+  if (window.__cdp && window.__cdp.v === 6) return;
   const INTER = 'a[href],button,input:not([type=hidden]),textarea,select,summary,label,[role=button],[role=link],[role=tab],[role=menuitem],[role=menuitemradio],[role=menuitemcheckbox],[role=checkbox],[role=radio],[role=option],[role=switch],[role=combobox],[role=textbox],[contenteditable=""],[contenteditable=true],[onclick],[draggable=true]';
   const norm = s => String(s || '').replace(/\s+/g, ' ').trim().toLowerCase().replace(/[\s:*]+$/, '');
   // same-origin frames' documents (LinkedIn's composer, many editors and checkout forms live in one)
@@ -261,7 +261,7 @@ function installLib() {
     return out.sort((x, y) => y[0] - x[0]).slice(0, 20).map(x => x[1]);
   };
   const L = window.__cdp = {
-    v: 5, all, box, visible, nameOf, findPurpose, describe, dialogs, deepActive, find, findText, near, last: null,
+    v: 6, all, box, visible, nameOf, findPurpose, describe, dialogs, deepActive, find, findText, near, last: null,
     // locate an element; for clicks also scroll it into view and check nothing covers its centre
     target(spec, forClick) {
       const el = find(spec); if (!el) return { missing: true };
@@ -296,14 +296,21 @@ function installLib() {
         t = setTimeout(done, ms); const cap = setTimeout(done, max);
       });
     },
-    // the field to type into: whatever has focus after the click, else the target (or the input inside it)
-    focusField() {
+    // the field to type into: whatever has focus after the click, else the target (or the input inside it).
+    // If the click left focus where it was before (an editor that cancels mousedown, say) and that is not
+    // the target, focus the target's own field: otherwise the text lands in the previous field.
+    markActive() { L.prev = deepActive(); },
+    focusField(targeted) {
       let a = deepActive();
-      if (!a || a === a.ownerDocument.body || a === a.ownerDocument.documentElement) {
-        a = L.last;
-        if (a && !a.matches('input,textarea,select,[contenteditable],[role=textbox]'))
-          a = (a.control) || a.querySelector('input:not([type=hidden]),textarea,[contenteditable=true],[contenteditable=""]') || a;
-        if (a && a.focus) a.focus();
+      const t = L.last, edit = 'input,textarea,select,[contenteditable],[role=textbox]';
+      const blank = !a || a === a.ownerDocument.body || a === a.ownerDocument.documentElement;
+      const stale = !blank && targeted && t && a === L.prev && a !== t && !t.contains(a) && !a.contains(t) && t.control !== a;
+      L.prev = null;
+      if (blank || stale) {
+        let e = t;
+        if (e && !e.matches(edit))
+          e = (e.control) || e.querySelector('input:not([type=hidden]),textarea,[contenteditable=true],[contenteditable=""],[role=textbox]') || (stale ? null : e);
+        if (e) { if (e.focus) e.focus(); a = e; }
       }
       L.last = a; return describe(a);
     },
@@ -578,8 +585,8 @@ const TOOLS = {
       const spec = specOf(a.ref, a.selector, a.field);
       const p = await getPage(a.tab);
       return act(p, async () => {
-        if (spec) { const t = await locate(p, spec); await p.mouse(t.x, t.y); await sleep(80); }
-        const desc = await p.eval(inPage('window.__cdp.focusField()'));
+        if (spec) { const t = await locate(p, spec); await p.eval(inPage('window.__cdp.markActive()')); await p.mouse(t.x, t.y); await sleep(80); }
+        const desc = await p.eval(inPage(`window.__cdp.focusField(${!!spec})`));
         if (a.clear) await p.eval(inPage('window.__cdp.clearField()'));
         await p.type(a.text);
         let how = '';
