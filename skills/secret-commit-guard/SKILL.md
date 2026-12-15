@@ -1,6 +1,6 @@
 ---
 name: secret-commit-guard
-description: Git pre-commit hook that blocks commits containing secrets, for any repo. Scans only the lines being added for API keys and tokens (Anthropic, OpenAI, AWS, GitHub, GitLab, Stripe, Slack, Google, npm, PyPI, Hugging Face and more), private keys, JWTs, passwords in database URLs, auth headers and KEY=value assignments, and refuses .env, *.pem, *.p12 and id_rsa files outright. Installs next to an existing pre-commit hook without replacing it, and can also scan the working tree or the whole git history. Use when the user wants to stop secrets being committed, set up a pre-commit secret check, asks whether a repo has leaked keys in its history, or before open-sourcing a repo.
+description: "A git pre-commit hook that blocks commits containing API keys, tokens, private keys or .env/.pem files, and can scan the whole history. Use to stop secrets being committed or to check a repo for leaked keys."
 ---
 
 # secret-commit-guard

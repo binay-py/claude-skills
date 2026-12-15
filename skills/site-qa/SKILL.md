@@ -1,6 +1,6 @@
 ---
 name: site-qa
-description: Crawl a website in a headless Chromium browser and produce a prioritized QA report — console errors, failed requests, broken images and links, mobile sideways-scroll, missing viewport/title/description/Open Graph tags, images without alt, unlabeled form fields, page weight and load time — with desktop and mobile screenshots. Use before handing a site to a client, after a deploy, or when asked "check my site / is anything broken".
+description: "Crawl a website in headless Chromium and report console errors, broken links and images, mobile overflow, missing meta/OG tags, accessibility gaps and page weight, with screenshots. Use for \"check my site\", after a deploy or before a client handoff."
 ---
 
 # site-qa

@@ -1,6 +1,6 @@
 ---
 name: brave-cdp
-description: Drive the user's own logged-in Brave, Chrome or Edge over the Chrome DevTools Protocol with a single connection, so the browser's "Allow remote debugging?" prompt appears once instead of on every step. Use for browser tasks that need the user's real sessions (dashboards, uploads, downloads, sites that block scripted HTTP) when no browser MCP is available or wanted. Also for developing Chrome extensions: reload an unpacked extension after edits, read its errors, or auto-reload on every save.
+description: "Drive the user's own logged-in Brave/Chrome/Edge over CDP (one connection, hidden tabs): click, type, upload, download, screenshot, mock network, cookies, PDF. Use for browser tasks that need real sessions, or to reload and debug an unpacked Chrome extension."
 ---
 
 # brave-cdp
@@ -42,6 +42,8 @@ node cdp.mjs relay                             # optional: keep one connection o
 - **Pages:** `browser_open`, `browser_tabs`, `browser_navigate`, `browser_read`, `browser_wait`, `browser_scroll`, `browser_screenshot`, `browser_show`, `browser_close`
 - **Acting:** `browser_click`, `browser_type`, `browser_select` (native and custom dropdowns), `browser_upload`, `browser_key`, `browser_mouse` (hover, double, right, drag, click at a screenshot pixel), `browser_dialog` (alert/confirm/prompt), `browser_download`, `browser_batch` (several steps in one call)
 - **Debugging:** `browser_logs` (console messages and network requests, with response bodies), `browser_viewport` (iPhone, Android, tablet emulation), `browser_record` (MP4 or GIF of the tab, needs ffmpeg), `browser_eval`, `browser_extension`
+- **Finding and reading cheaply:** `browser_find` takes a purpose ("search bar", "login button", "email field") and returns up to 20 numbered matches without a model call. `browser_read` `mode`: `elements` (no text), `text`, `article` (main content only). Same-origin iframes (LinkedIn's composer, many editors and checkouts) are searched, read, clicked and typed into like the main page.
+- **More mouse and zoom:** `browser_mouse` `triple` selects a paragraph; `browser_screenshot` `region` [x0,y0,x1,y1] enlarges a small area up to 3x for detail.
 - **Control (one tool, `browser_control`):** `block` URL patterns (or images/media/fonts), `mock` an API's response, `network` offline/slow3g/fast3g, `cookies` and `storage` get/set/clear for the current site, `emulate` dark mode, GPS location, time zone, locale, user agent, `pdf` save the page, `job` run a saved job script (default folder `~/.brave-cdp/jobs`, or `CDP_JOBS`) so a whole recorded task is one call.
 - **Tokens:** screenshots default to 800 px wide (~600 tokens); prefer `browser_read` (text) and the "what changed" summaries that actions return over screenshots.
 ```

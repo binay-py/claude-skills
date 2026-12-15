@@ -1,6 +1,6 @@
 ---
 name: session-handoff
-description: Keep long Claude Code sessions from eating usage limits. `write` builds a HANDOFF.md from the session log (files edited, commands run, recent requests, last todo list, git status and recent commits, secrets redacted) with sections Claude fills in (goal, done, decisions, open problems, next steps), so the user can /clear and continue in a cheap fresh session. `meter` is a Stop hook that warns the user when the context passes ~150k tokens. Use when a session is long or drifting, when the user says "write a handoff", "summarize where we are", "I need to restart", or when context warnings appear.
+description: "Write a HANDOFF.md from the session log so the user can /clear and continue cheaply, plus a hook that warns past ~150k context. Use when a session is long, for \"write a handoff\" or \"I need to restart\"."
 ---
 
 # session-handoff

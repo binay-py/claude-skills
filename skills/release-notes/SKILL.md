@@ -1,6 +1,6 @@
 ---
 name: release-notes
-description: Draft release notes and a Keep-a-Changelog CHANGELOG.md section from git history — last tag..HEAD by default, grouped into Breaking/Added/Changed/Fixed/Removed/Security/Docs from Conventional Commits or, for free-form messages, from the first word ("Add", "Fix", "Remove"…); skips merges, wip, fixup! and version-bump commits, merges duplicate subjects, links PR/MR numbers and commit SHAs for GitHub and GitLab remotes, lists authors and Co-authored-by contributors, and suggests the next semver bump. Use when cutting a release, writing a GitHub release body, or starting or updating a CHANGELOG.
+description: "Draft release notes and a Keep-a-Changelog section from git history (last tag..HEAD), grouped by type, with PR links, authors and a suggested semver bump. Use when cutting a release or updating CHANGELOG.md."
 ---
 
 # release-notes

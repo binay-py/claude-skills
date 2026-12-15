@@ -1,6 +1,6 @@
 ---
 name: read-guard
-description: Stop Claude Code from filling its context window with whole-file reads of huge files and log dumps. A PreToolUse hook that denies Read of files over ~800 lines / 80 KB without offset/limit, and `cat` / `type` / `Get-Content` of big files with nothing limiting the output (cd-aware), telling Claude to Grep and read a slice instead. Retrying the exact same call is allowed, so nothing is ever blocked for good. Use when the user hits usage limits fast, when claude-token-audit shows Read or Bash output dominating, or when they ask to make Claude Code cheaper.
+description: "A hook that stops Claude reading huge files or dumping big logs whole, and makes it grep and read a slice instead (a retry is allowed). Use when usage limits run out fast or Read/Bash output dominates token use."
 ---
 
 # read-guard

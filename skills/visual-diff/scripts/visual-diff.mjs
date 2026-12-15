@@ -47,7 +47,8 @@ function findBrowser() {
     : process.platform === 'darwin' ? ['/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
       '/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge', '/Applications/Brave Browser.app/Contents/MacOS/Brave Browser',
       '/Applications/Chromium.app/Contents/MacOS/Chromium']
-    : ['/usr/bin/google-chrome', '/usr/bin/google-chrome-stable', '/usr/bin/chromium', '/usr/bin/chromium-browser', '/usr/bin/microsoft-edge', '/usr/bin/brave-browser', '/snap/bin/chromium'];
+    : ['/usr/bin/google-chrome', '/usr/bin/google-chrome-stable', '/usr/bin/chromium', '/usr/bin/chromium-browser', '/usr/bin/chromium-freeworld', '/usr/bin/microsoft-edge', '/usr/bin/microsoft-edge-stable', '/usr/bin/brave-browser', '/usr/bin/brave-browser-stable', '/opt/brave.com/brave/brave', '/opt/google/chrome/chrome', '/snap/bin/chromium',
+      ...(process.env.PATH || '').split(':').filter(Boolean).flatMap(d => ['google-chrome', 'chromium', 'chromium-browser', 'brave-browser', 'brave', 'microsoft-edge'].map(n => d + '/' + n))];
   const f = c.find(p => fs.existsSync(p));
   if (!f) throw new Error('No Chromium-based browser found. Set BROWSER=/path/to/chrome');
   return f;

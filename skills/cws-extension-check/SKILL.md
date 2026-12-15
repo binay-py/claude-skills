@@ -1,6 +1,6 @@
 ---
 name: cws-extension-check
-description: Check a Chrome extension against the Chrome Web Store's rules before upload and build a correct upload zip. Catches what gets uploads refused or reviews rejected - not Manifest V3, name over 75 / description over 132 characters, bad version strings, missing or wrong-size 128x128 icon, _locales and __MSG_ keys that don't line up, manifest files that are missing or differ only in case, remotely hosted code (remote <script src>, importScripts/import of URLs, eval of fetched strings), declared-but-unused permissions and host permissions, chrome.* APIs used without their permission, broad host access, obfuscation, placeholder URLs, .git/node_modules/.env/.pem in the package. Drafts the single-purpose and permission-justification text for the dashboard. Use when the user says "publish my extension to the Chrome Web Store", "package/zip my extension for the store", "is my extension ready to submit", "why was my extension rejected", or quotes a violation like Blue Argon, Purple Potassium, Yellow Magnesium or Red Titanium.
+description: "Check a Chrome extension against Chrome Web Store rules and build the upload zip: MV3, manifest limits, icons, locales, remote code, unused permissions; drafts permission justifications. Use before publishing to the CWS or after a rejection (Blue Argon, Purple Potassium...)."
 ---
 
 # cws-extension-check

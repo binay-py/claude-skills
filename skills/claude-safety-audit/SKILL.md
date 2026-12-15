@@ -1,6 +1,6 @@
 ---
 name: claude-safety-audit
-description: Audit a Claude Code setup for the risks that cause leaked keys and wiped machines. Finds secrets saved into permission rules by "Yes, and don't ask again", .claude/settings.local.json or .mcp.json committed to git or still in git history, over-broad allow rules (Bash(*), rm, sudo, git push incl. --force, curl | sh), bypassPermissions mode, and missing deny rules. Can fix them with backups. Use when the user asks if their Claude Code setup is safe, after a scare, before open-sourcing a repo, or when setting up a new machine.
+description: "Audit a Claude Code setup for leaked keys and risky permissions (secrets in allow rules, committed settings.local.json/.mcp.json, Bash(*), bypass mode, missing deny rules) and fix them. Use to check the setup is safe or before open-sourcing."
 ---
 
 # claude-safety-audit

@@ -1,6 +1,6 @@
 ---
 name: itch-html5-package
-description: Check an HTML5/web game build against itch.io's rules and package it as a correct upload zip. Catches file-name case mismatches that work on Windows/macOS but 403 on itch, absolute "/" paths, http:// requests, index.html in the wrong folder, the 1,000-file / 500 MB / 200 MB / 240-char limits, shipped source files and a missing viewport tag. Use when publishing or updating a web game (three.js, Phaser, PixiJS, Godot/Unity/GameMaker web exports, plain canvas) on itch.io, or when an itch HTML5 game shows a black screen or 403 errors.
+description: "Check an HTML5 game build against itch.io's rules (case-sensitive names, absolute paths, file limits) and package the upload zip. Use when publishing a web game to itch.io or fixing an itch black screen or 403."
 ---
 
 # itch-html5-package

@@ -1,6 +1,6 @@
 ---
 name: bash-checkpoint
-description: Undo button for shell commands Claude runs. A PreToolUse hook that snapshots files before destructive Bash/PowerShell commands (rm, mv, git clean/reset/checkout, sed -i, overwrites), blocks catastrophic ones (rm -rf ~ or /, Remove-Item -Recurse C:\, mkfs, dd to a disk), and forces a confirmation before force-push, git reset --hard and DROP TABLE, even in bypass mode. Use when the user wants protection from Claude deleting files, asks how to undo a command Claude ran, or wants to restore something Claude removed.
+description: "Undo button for Claude's shell commands: a hook that snapshots files before rm/mv/git reset/sed -i, blocks rm -rf ~ and disk wipes, and confirms force-push and DROP TABLE. Use to protect files or restore something Claude deleted."
 ---
 
 # bash-checkpoint

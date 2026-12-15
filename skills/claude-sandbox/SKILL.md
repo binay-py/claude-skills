@@ -1,6 +1,6 @@
 ---
 name: claude-sandbox
-description: Run Claude Code inside a Docker container that can only see one project folder — non-root user, all Linux capabilities dropped, no-new-privileges, memory and process limits, the host's ~/.claude, SSH keys and other files never mounted. Makes --dangerously-skip-permissions reasonably safe for long autonomous runs. Includes an isolation self-check. Use when the user wants to sandbox Claude Code, run it unattended or in bypass/yolo mode, try an untrusted repo, or protect their machine from rm -rf style accidents.
+description: "Run Claude Code in a locked-down Docker container that sees only one project folder, so --dangerously-skip-permissions is reasonably safe. Use for sandboxing, unattended or yolo runs, or untrusted repos."
 ---
 
 # claude-sandbox

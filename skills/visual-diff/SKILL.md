@@ -1,6 +1,6 @@
 ---
 name: visual-diff
-description: Before/after visual regression for websites. Screenshots pages at desktop (1366 wide) and mobile (390x844) in a headless Chromium with animations frozen, then compares two sets pixel by pixel and writes an HTML report with before/after/diff images, % of pixels changed and boxes around the changed regions; exits 1 when a page changes more than a threshold. Use before and after a CSS refactor, dependency upgrade, redesign or deploy to catch unintended layout or style changes, or when asked "did my change break how anything looks?". Pairs with site-qa.
+description: "Before/after screenshots of web pages at desktop and mobile sizes with a pixel-diff HTML report and a fail threshold. Use around CSS refactors, upgrades, redesigns or deploys to catch unintended visual changes."
 ---
 
 # visual-diff

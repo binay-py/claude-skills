@@ -1,6 +1,6 @@
 ---
 name: claude-token-audit
-description: Show where Claude Code tokens and usage limits go, from the local session logs in ~/.claude/projects. Breaks usage down by project, session, day, model and tool, finds the biggest tool outputs flooding the context, measures cache hit rate and peak context per session, sizes what loads into every session (CLAUDE.md, MCP servers, skills), and gives specific fixes. Use when the user hits limits too fast, asks why usage is high, where tokens go, or how to make Claude Code cheaper.
+description: "Show where Claude Code tokens and usage limits go, from local session logs: by project, session, tool and model, biggest outputs, cache hit rate, fixed overhead, with fixes. Use when limits run out fast or to make Claude Code cheaper."
 ---
 
 # claude-token-audit

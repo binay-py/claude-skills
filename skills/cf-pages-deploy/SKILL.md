@@ -1,6 +1,6 @@
 ---
 name: cf-pages-deploy
-description: Deploy a static site or single HTML file to Cloudflare Pages safely and verify it is live. Stages a clean copy (no .env, node_modules, README, keys), scans for secrets, creates the project if asked, deploys to production or a preview branch, then checks the live file matches byte for byte. Use for any "deploy/redeploy this to Cloudflare Pages / pages.dev" request.
+description: "Deploy a static site or HTML file to Cloudflare Pages safely: clean staged copy, secret scan, then verify the live file matches. Use for any deploy/redeploy to Cloudflare Pages / pages.dev."
 ---
 
 # cf-pages-deploy

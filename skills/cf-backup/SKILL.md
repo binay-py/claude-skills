@@ -1,6 +1,6 @@
 ---
 name: cf-backup
-description: Back up a Cloudflare account's D1 databases and KV namespaces to a local timestamped folder without writing anything to Cloudflare. Exports each D1 database to .sql, saves every KV key with its value (base64 for binary), metadata and expiration in files `wrangler kv bulk put` can restore, writes a manifest with the sha256 of every file plus a RESTORE.md with the exact restore commands (never runs them), and can verify or prune backups later. Use for "back up my D1 database", "export my KV", "backup Cloudflare data", "snapshot my Worker's data", "before I run a migration", before a bulk delete or schema change, or when restoring from one of these backups.
+description: "Back up a Cloudflare account's D1 databases and KV namespaces to a local folder (read-only, checksums, restore commands). Use for \"back up my D1/KV\", before a migration or bulk delete, or to restore one."
 ---
 
 # cf-backup

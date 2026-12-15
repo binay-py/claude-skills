@@ -1,6 +1,6 @@
 ---
 name: skill-roi
-description: Find out whether each installed Claude Code skill is worth its tokens or just wasting them, from the local session logs. Per skill it measures what it costs (tokens to load, tokens it rides along in context afterwards, tokens its description costs every session) against what it did (were its scripts actually run, tool errors, interruptions, whether the user's next message was a complaint or a thank-you, compared with turns that used no skill), then says WORTH IT, WASTING TOKENS, MIXED, UNUSED or TOO FEW RUNS with the reasons and example sessions. Use when the user asks if a skill is useful, effective or worth keeping, which skills to remove, whether skills waste tokens, or wants to track skill quality over time.
+description: "Say whether each installed skill is worth its tokens, from local session logs: load and carried cost against scripts run, complaints and thanks. Use for \"is this skill useful\", \"which skills should I remove\" or tracking skill quality."
 ---
 
 # skill-roi

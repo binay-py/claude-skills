@@ -11,7 +11,7 @@ import path from 'node:path';
 import { connect, page, tabs, waitEvent } from './cdp.mjs';
 import { extensions, formatErrors } from './ext.mjs';
 
-const VERSION = '1.2.0';
+const VERSION = '1.3.0';
 let cdp = null;
 const pages = new Map();     // short id -> page object (tabs this server opened or attached to)
 const owned = new Set();     // short ids of tabs this server opened (closed, not just detached, by browser_close)
@@ -114,22 +114,44 @@ async function guarded(p, promise) {
 // ---------- in-page helpers (installed once per document as window.__cdp) ----------
 // Written as a real function and sent as its source text, so it is checked by node --check like any code.
 function installLib() {
-  if (window.__cdp && window.__cdp.v === 3) return;
+  if (window.__cdp && window.__cdp.v === 5) return;
   const INTER = 'a[href],button,input:not([type=hidden]),textarea,select,summary,label,[role=button],[role=link],[role=tab],[role=menuitem],[role=menuitemradio],[role=menuitemcheckbox],[role=checkbox],[role=radio],[role=option],[role=switch],[role=combobox],[role=textbox],[contenteditable=""],[contenteditable=true],[onclick],[draggable=true]';
   const norm = s => String(s || '').replace(/\s+/g, ' ').trim().toLowerCase().replace(/[\s:*]+$/, '');
-  // querySelectorAll that also looks inside open shadow roots (YouTube, Reddit, many web components)
+  // same-origin frames' documents (LinkedIn's composer, many editors and checkout forms live in one)
+  const frameDoc = f => { try { const d = f.contentDocument; return d && d.documentElement ? d : null; } catch { return null; } };
+  // querySelectorAll that also looks inside open shadow roots (YouTube, Reddit, many web components) and
+  // same-origin iframes
   const all = (sel, root = document) => {
     const out = [];
-    const walk = r => { out.push(...r.querySelectorAll(sel)); for (const e of r.querySelectorAll('*')) if (e.shadowRoot) walk(e.shadowRoot); };
+    const walk = r => {
+      out.push(...r.querySelectorAll(sel));
+      for (const e of r.querySelectorAll('*')) {
+        if (e.shadowRoot) walk(e.shadowRoot);
+        if (e.tagName === 'IFRAME' || e.tagName === 'FRAME') { const d = frameDoc(e); if (d) walk(d); }
+      }
+    };
     walk(root); return out;
   };
-  const visible = el => {
+  // the element's box in the top page's viewport (adds the offsets of the frames it sits in), which is
+  // where real mouse events have to go
+  const box = el => {
+    const b = el.getBoundingClientRect(); let x = b.x, y = b.y, w = el.ownerDocument.defaultView;
+    while (w && w !== window && w.frameElement) { const f = w.frameElement, fb = f.getBoundingClientRect(); x += fb.x + f.clientLeft; y += fb.y + f.clientTop; w = w.parent; }
+    return { x, y, width: b.width, height: b.height, top: y, bottom: y + b.height };
+  };
+  const shown = el => {
     const b = el.getBoundingClientRect(); if (!b.width || !b.height) return false;
-    const st = getComputedStyle(el); return st.visibility !== 'hidden' && st.display !== 'none' && st.opacity !== '0';
+    const st = (el.ownerDocument.defaultView || window).getComputedStyle(el); return st.visibility !== 'hidden' && st.display !== 'none' && st.opacity !== '0';
+  };
+  // visible itself, and so is every frame it sits in (a 0x0 or hidden iframe hides everything inside)
+  const visible = el => {
+    if (!shown(el)) return false;
+    for (let w = el.ownerDocument.defaultView; w && w !== window && w.frameElement; w = w.parent) if (!shown(w.frameElement)) return false;
+    return true;
   };
   const nameOf = el => {
     const by = el.getAttribute('aria-labelledby');
-    const byText = by ? by.split(/\s+/).map(i => (document.getElementById(i) || {}).innerText || '').join(' ') : '';
+    const byText = by ? by.split(/\s+/).map(i => (el.ownerDocument.getElementById(i) || {}).innerText || '').join(' ') : '';
     const field = /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName);
     const lab = field && el.labels && el.labels[0] ? el.labels[0].innerText : '';
     const n = el.getAttribute('aria-label') || byText || (field
@@ -144,7 +166,15 @@ function installLib() {
     return (role || (t === 'input' ? 'input:' + (el.type || 'text') : t === 'a' ? 'link' : t)) + (n ? ' "' + n + '"' : '');
   };
   const dialogs = () => all('[role=dialog],[role=alertdialog],dialog[open],[aria-modal=true]').filter(visible);
-  const deepActive = () => { let a = document.activeElement; while (a && a.shadowRoot && a.shadowRoot.activeElement) a = a.shadowRoot.activeElement; return a; };
+  const deepActive = () => {
+    let a = document.activeElement;
+    for (let i = 0; a && i < 20; i++) {
+      if (a.shadowRoot && a.shadowRoot.activeElement) a = a.shadowRoot.activeElement;
+      else if ((a.tagName === 'IFRAME' || a.tagName === 'FRAME') && frameDoc(a) && frameDoc(a).activeElement) a = frameDoc(a).activeElement;
+      else break;
+    }
+    return a;
+  };
   // best visible element whose name matches `text`: exact > starts with > contains; then inside an open
   // dialog, on screen, shortest name, smallest box
   const findText = (text, exact, pool) => {
@@ -156,7 +186,7 @@ function installLib() {
       const n = norm(nameOf(el)); if (!n) continue;
       const s = n === t ? 4 : exact ? 0 : n.startsWith(t) ? 3 : n.includes(t) ? 2 : 0;
       if (!s) continue;
-      const b = el.getBoundingClientRect();
+      const b = box(el);
       const key = s * 1e7 + (ds.some(d => d.contains(el)) ? 4e6 : 0) + (b.bottom > 0 && b.top < innerHeight ? 2e6 : 0)
         - Math.min(n.length, 1000) * 100 - Math.min(b.width * b.height / 1000, 99);
       if (key > bestKey) { best = el; bestKey = key; }
@@ -194,17 +224,54 @@ function installLib() {
     if (spec.text != null) return findText(spec.text, spec.exact);
     return null;
   };
+  // find by purpose ("search bar", "login button", "email field"): words + synonyms against the element's
+  // name, placeholder, type, role, id, name, class, title and href; "button"/"link"/"field" prefer that kind
+  const SYN = { login: ['log in', 'sign in', 'signin', 'login'], signup: ['sign up', 'register', 'create account', 'join'], search: ['search', 'find', 'query'],
+    cart: ['cart', 'basket', 'bag'], menu: ['menu', 'hamburger', 'navigation', 'nav'], close: ['close', 'dismiss', '×', 'cancel'], submit: ['submit', 'send', 'continue', 'next', 'save', 'ok'],
+    email: ['email', 'e-mail', 'mail'], password: ['password', 'passcode', 'pwd'], buy: ['buy', 'add to cart', 'checkout', 'purchase', 'order'], profile: ['profile', 'account', 'avatar'],
+    settings: ['settings', 'preferences', 'options'], upload: ['upload', 'attach', 'choose file'], comment: ['comment', 'reply'], like: ['like', 'upvote', 'favorite', 'heart'],
+    previous: ['previous', 'prev', 'back'], name: ['name', 'full name'], phone: ['phone', 'mobile', 'tel'], message: ['message', 'comment', 'description'] };
+  SYN.log = SYN.login; SYN.signin = SYN.login; SYN.sign = SYN.login; SYN.register = SYN.signup; SYN.next = ['next', 'continue', 'forward']; SYN.send = SYN.submit;
+  const KIND = { button: 'button,[role=button],input[type=submit],input[type=button]', link: 'a[href],[role=link]', field: 'input,textarea,select,[contenteditable=true],[role=textbox],[role=combobox],[role=searchbox]',
+    box: 'input,textarea,select,[role=textbox],[role=combobox],[role=searchbox]', bar: 'input,[role=searchbox],[role=combobox],nav,[role=navigation]', input: 'input,textarea', checkbox: 'input[type=checkbox],[role=checkbox]', dropdown: 'select,[role=combobox],[role=listbox]', tab: '[role=tab]' };
+  const STOP = new Set(['the', 'a', 'an', 'on', 'in', 'at', 'of', 'for', 'to', 'with', 'page', 'element', 'icon', 'this', 'that', 'my', 'top', 'main']);
+  const findPurpose = query => {
+    const words = norm(query).split(/[^a-z0-9×@.+-]+/).filter(w => w && !STOP.has(w));
+    const kinds = words.filter(w => KIND[w]).map(w => KIND[w]);
+    const terms = words.filter(w => !KIND[w]).map(w => [w, ...(SYN[w] || [])]);
+    const out = [];
+    for (const el of all(INTER + ',input[type=search],[role=searchbox]')) {
+      if (!visible(el)) continue;
+      const nm = norm(nameOf(el));
+      const attrs = norm([el.getAttribute('placeholder'), el.getAttribute('type'), el.getAttribute('role'), el.id, el.getAttribute('name'), typeof el.className === 'string' ? el.className : '', el.getAttribute('title'), el.getAttribute('autocomplete'), el.tagName === 'A' ? el.getAttribute('href') : ''].filter(Boolean).join(' ').replace(/[-_]/g, ' '));
+      let score = 0;
+      for (const alts of terms) {
+        let best = 0;
+        for (const t of alts) { if (nm === t) best = Math.max(best, 6); else if (nm.includes(t)) best = Math.max(best, 4); else if (attrs.includes(t)) best = Math.max(best, 2); }
+        if (alts[0] === 'search' && (el.type === 'search' || el.getAttribute('role') === 'searchbox' || el.getAttribute('name') === 'q')) best = Math.max(best, 5);
+        if (alts[0] === 'email' && el.type === 'email') best = Math.max(best, 5);
+        if (alts[0] === 'password' && el.type === 'password') best = Math.max(best, 6);
+        score += best;
+      }
+      if (terms.length && !score) continue;
+      if (kinds.length) { if (kinds.some(k => el.matches(k))) score += 3; else if (!terms.length) continue; else score -= 1; }
+      const b = box(el); if (b.bottom > 0 && b.top < innerHeight) score += 0.5;
+      out.push([score, el]);
+    }
+    return out.sort((x, y) => y[0] - x[0]).slice(0, 20).map(x => x[1]);
+  };
   const L = window.__cdp = {
-    v: 3, all, visible, nameOf, describe, dialogs, deepActive, find, findText, near, last: null,
+    v: 5, all, box, visible, nameOf, findPurpose, describe, dialogs, deepActive, find, findText, near, last: null,
     // locate an element; for clicks also scroll it into view and check nothing covers its centre
     target(spec, forClick) {
       const el = find(spec); if (!el) return { missing: true };
       L.last = el;
       if (!forClick) return { ok: true, desc: describe(el) };
       el.scrollIntoView({ block: 'center', inline: 'center' });
-      const b = el.getBoundingClientRect();
+      const lb = el.getBoundingClientRect(), b = box(el);
       if (!b.width || !b.height) return { hidden: true, desc: describe(el) };
-      const x = b.x + b.width / 2, y = b.y + b.height / 2, hit = document.elementFromPoint(x, y);
+      // covered check in the element's own document (frame-local coordinates); the click goes to top-level ones
+      const x = b.x + b.width / 2, y = b.y + b.height / 2, hit = el.ownerDocument.elementFromPoint(lb.x + lb.width / 2, lb.y + lb.height / 2);
       let covered = null;
       if (hit && hit !== el && !el.contains(hit) && !hit.contains(el)) {
         const host = el.getRootNode().host;
@@ -232,7 +299,7 @@ function installLib() {
     // the field to type into: whatever has focus after the click, else the target (or the input inside it)
     focusField() {
       let a = deepActive();
-      if (!a || a === document.body || a === document.documentElement) {
+      if (!a || a === a.ownerDocument.body || a === a.ownerDocument.documentElement) {
         a = L.last;
         if (a && !a.matches('input,textarea,select,[contenteditable],[role=textbox]'))
           a = (a.control) || a.querySelector('input:not([type=hidden]),textarea,[contenteditable=true],[contenteditable=""]') || a;
@@ -243,17 +310,18 @@ function installLib() {
     clearField() {
       const el = L.last; if (!el) return;
       if ('value' in el && typeof el.value === 'string') { try { el.select(); } catch { L.setValue('', true); } }
-      else { const r = document.createRange(); r.selectNodeContents(el); getSelection().removeAllRanges(); getSelection().addRange(r); }
+      else { const d = el.ownerDocument, r = d.createRange(); r.selectNodeContents(el); d.getSelection().removeAllRanges(); d.getSelection().addRange(r); }
     },
     value() { const el = L.last; return !el ? '' : 'value' in el && typeof el.value === 'string' ? el.value : el.innerText || ''; },
     // React/Vue inputs ignore a plain value change; the native setter plus input/change events reach them
     setValue(text, replace) {
       const el = L.last; if (!el) return '';
       if ('value' in el && typeof el.value === 'string') {
-        const proto = el instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+        const W = el.ownerDocument.defaultView || window; // an element in a frame has that frame's prototypes
+        const proto = el instanceof W.HTMLTextAreaElement ? W.HTMLTextAreaElement.prototype : W.HTMLInputElement.prototype;
         Object.getOwnPropertyDescriptor(proto, 'value').set.call(el, replace ? text : el.value + text);
         el.dispatchEvent(new Event('input', { bubbles: true })); el.dispatchEvent(new Event('change', { bubbles: true }));
-      } else { el.focus(); document.execCommand('insertText', false, text); }
+      } else { el.focus(); el.ownerDocument.execCommand('insertText', false, text); }
       return L.value();
     },
     selectNative(option) {
@@ -272,7 +340,7 @@ function installLib() {
       const el = findText(text, false, pool);
       if (!el) return { missing: true, seen: [...new Set(pool.map(nameOf).filter(n => n && n.length < 60))].slice(0, 12) };
       el.scrollIntoView({ block: 'center' });
-      const b = el.getBoundingClientRect();
+      const b = box(el);
       return { x: b.x + b.width / 2, y: b.y + b.height / 2, desc: describe(el) };
     },
     fileInput(spec) {
@@ -302,7 +370,7 @@ function readPage(max, sel, onlyView, dialogOnly) {
   const items = []; let n = 0, skipped = 0;
   for (const el of L.all(q, root)) {
     if (!L.visible(el) && !(el.matches('input[type=file]'))) continue;
-    const b = el.getBoundingClientRect(), inView = b.bottom > 0 && b.top < innerHeight;
+    const b = L.box(el), inView = b.bottom > 0 && b.top < innerHeight;
     if (onlyView && !inView) { skipped++; continue; }
     if (n >= (dialogOnly ? 30 : 200)) { skipped++; continue; }
     el.setAttribute('data-cdp-ref', ++n);
@@ -311,7 +379,9 @@ function readPage(max, sel, onlyView, dialogOnly) {
     const extra = tag === 'a' ? ' -> ' + (el.getAttribute('href') || '').slice(0, 90) : el.checked ? ' (checked)' : el.disabled ? ' (disabled)' : tag === 'select' && el.selectedOptions[0] ? ' = ' + el.selectedOptions[0].text.trim().slice(0, 40) : '';
     items.push('[' + n + '] ' + kind + ' "' + L.nameOf(el).slice(0, 80) + '"' + extra + (inView ? '' : ' (scroll)'));
   }
-  const text = (root.innerText || '').replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
+  // text of visible same-origin frames too, when reading the whole page
+  const frames = sel || dialogOnly ? '' : L.all('iframe,frame').filter(L.visible).map(f => { try { return f.contentDocument.body.innerText; } catch { return ''; } }).filter(t => t && t.trim()).map(t => '\n[frame]\n' + t).join('');
+  const text = ((root.innerText || '') + frames).replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
   const ds = dialogOnly ? [] : L.dialogs();
   return { title: document.title, url: location.href, text: text.slice(0, max), cut: text.length > max ? text.length : 0, items, skipped,
     dialog: ds.length ? (ds[ds.length - 1].innerText || '').replace(/\s+/g, ' ').trim().slice(0, 120) : '' };
@@ -462,14 +532,32 @@ const TOOLS = {
   },
   browser_read: {
     retry: true,
-    description: 'Read the page: visible text (capped) and numbered interactive elements like [12] button "Save" (shadow DOM included). Use the numbers as `ref` in other tools. Cheaper than a screenshot; prefer it.',
-    schema: { tab: { type: 'string' }, selector: { type: 'string', description: 'only read inside this element' }, max_chars: { type: 'number', description: 'text cap, default 6000' }, in_view_only: { type: 'boolean', description: 'only list elements currently on screen' } },
-    async run({ tab, selector, max_chars = 6000, in_view_only = false }) {
+    description: 'Read the page: visible text (capped) and numbered interactive elements like [12] button "Save" (shadow DOM and same-origin frames included). Use the numbers as `ref` in other tools. mode: elements (no text, cheapest), text (no elements), article (main content text only). Cheaper than a screenshot; prefer it.',
+    schema: { tab: { type: 'string' }, mode: { type: 'string', enum: ['all', 'elements', 'text', 'article'] }, selector: { type: 'string', description: 'only read inside this element' }, max_chars: { type: 'number', description: 'text cap, default 6000' }, in_view_only: { type: 'boolean', description: 'only list elements currently on screen' } },
+    async run({ tab, selector, max_chars = 6000, in_view_only = false, mode = 'all' }) {
       const p = await getPage(tab);
       const max = Math.max(200, Math.min(+max_chars || 6000, 50000));
+      if (mode === 'article' && !selector) { // the biggest <article>/<main>/[role=main], else the whole page
+        selector = await p.eval(`(() => { document.querySelectorAll('[data-cdp-article]').forEach(e => e.removeAttribute('data-cdp-article')); const c = [...document.querySelectorAll('article,main,[role=main]')].sort((a, b) => b.innerText.length - a.innerText.length)[0]; if (!c || c.innerText.length < 200) return null; c.setAttribute('data-cdp-article', ''); return '[data-cdp-article]'; })()`);
+      }
       const r = await p.eval(READ(max, selector, in_view_only));
       if (r.error) throw new Error(r.error);
-      return `${r.title}\n${r.url}\n${r.dialog ? `[dialog open: "${r.dialog}"]\n` : ''}\n${r.text}${r.cut ? `\n[text cut at ${max} of ${r.cut} chars; raise max_chars or pass a selector]` : ''}\n\nInteractive elements:\n${r.items.join('\n') || '(none)'}${r.skipped ? `\n(${r.skipped} more not listed)` : ''}`;
+      const head = `${r.title}\n${r.url}\n${r.dialog ? `[dialog open: "${r.dialog}"]\n` : ''}`;
+      const text = `${r.text}${r.cut ? `\n[text cut at ${max} of ${r.cut} chars; raise max_chars or pass a selector]` : ''}`;
+      const items = `Interactive elements:\n${r.items.join('\n') || '(none)'}${r.skipped ? `\n(${r.skipped} more not listed)` : ''}`;
+      if (mode === 'elements') return `${head}\n${items}`;
+      if (mode === 'text' || mode === 'article') return `${head}\n${text}`;
+      return `${head}\n${text}\n\n${items}`;
+    },
+  },
+  browser_find: {
+    retry: true,
+    description: 'Find elements by purpose, e.g. "search bar", "login button", "email field", "add to cart". Returns up to 20 numbered matches, best first, usable as `ref`. Cheaper than browser_read on big pages.',
+    schema: { query: { type: 'string' }, tab: { type: 'string' } }, required: ['query'],
+    async run({ query, tab }) {
+      const p = await getPage(tab);
+      const r = await p.eval(inPage(`(() => { const L = window.__cdp; let n = Math.max(0, ...L.all('[data-cdp-ref]').map(e => +e.getAttribute('data-cdp-ref'))); return L.findPurpose(${JSON.stringify(query)}).map(el => { let id = el.getAttribute('data-cdp-ref'); if (!id) { id = ++n; el.setAttribute('data-cdp-ref', id); } return '[' + id + '] ' + L.describe(el); }); })()`));
+      return r.length ? r.join('\n') : `nothing matches "${query}". Try other words, or browser_read.`;
     },
   },
   browser_click: {
@@ -614,8 +702,8 @@ const TOOLS = {
   },
   browser_screenshot: {
     retry: true,
-    description: 'Screenshot (JPEG) of the visible tab, the full page, or one element (text, ref or selector). `width` caps the image width (default 800, ~600 tokens; raise it only for small text). Costs far more than browser_read; use it when layout or images matter.',
-    schema: { text: { type: 'string' }, ...tgt, width: { type: 'number' }, full_page: { type: 'boolean' }, tab: { type: 'string' } },
+    description: 'Screenshot (JPEG) of the visible tab, the full page, one element (text, ref or selector), or a `region` [x0,y0,x1,y1] of the visible tab in CSS px, zoomed in for detail. `width` caps the image width (default 800, ~600 tokens; raise it only for small text). Costs far more than browser_read; use it when layout or images matter.',
+    schema: { text: { type: 'string' }, ...tgt, region: { type: 'array', items: { type: 'number' } }, width: { type: 'number' }, full_page: { type: 'boolean' }, tab: { type: 'string' } },
     async run(a) {
       const p = await getPage(a.tab), spec = specOf(a.ref, a.selector, a.text);
       const maxW = Math.max(200, Math.min(+a.width || 800, 2000));
@@ -623,13 +711,17 @@ const TOOLS = {
       let clip;
       if (spec) {
         await locate(p, spec, { allowCovered: true });
-        const r = await p.eval(`(() => { const b = window.__cdp.last.getBoundingClientRect(); return { x: Math.max(0, b.x + scrollX - 8), y: Math.max(0, b.y + scrollY - 8), width: b.width + 16, height: Math.min(b.height + 16, 8000) }; })()`);
+        const r = await p.eval(`(() => { const b = window.__cdp.box(window.__cdp.last); return { x: Math.max(0, b.x + scrollX - 8), y: Math.max(0, b.y + scrollY - 8), width: b.width + 16, height: Math.min(b.height + 16, 8000) }; })()`);
         clip = r;
+      } else if (Array.isArray(a.region) && a.region.length === 4) {
+        const [x0, y0, x1, y1] = a.region.map(Number);
+        if (!(x1 > x0 && y1 > y0)) throw new Error('region is [x0, y0, x1, y1] with x1 > x0 and y1 > y0');
+        clip = { x: m.cssLayoutViewport.pageX + x0, y: m.cssLayoutViewport.pageY + y0, width: x1 - x0, height: y1 - y0 };
       } else {
         const vw = m.cssLayoutViewport.clientWidth;
         clip = { x: a.full_page ? 0 : m.cssLayoutViewport.pageX, y: a.full_page ? 0 : m.cssLayoutViewport.pageY, width: vw, height: a.full_page ? Math.min(m.cssContentSize.height, 8000) : m.cssLayoutViewport.clientHeight };
       }
-      const scale = Math.min(1, maxW / clip.width);
+      const scale = Math.min(a.region ? 3 : 1, maxW / clip.width); // a small region is enlarged up to 3x
       const { data } = await p.send('Page.captureScreenshot', { format: 'jpeg', quality: 70, captureBeyondViewport: !!(a.full_page || spec), clip: { ...clip, scale } });
       p.lastShot = { x0: clip.x, y0: clip.y, scale }; // lets browser_mouse take x,y in this image's pixels
       return { image: data };
@@ -658,9 +750,9 @@ ${js}
     },
   },
   browser_mouse: {
-    description: 'Mouse actions beyond a plain click: hover (menus, tooltips), double, right (custom context menus; the native menu is suppressed), drag (sliders, sortable lists, drag-and-drop), or click at x,y. Target by text/ref/selector, or x,y = pixel in the last browser_screenshot image. Drag goes to to_text/to_ref/to_selector or by by_x/by_y CSS px.',
+    description: 'Mouse actions beyond a plain click: hover (menus, tooltips), double, triple (select a paragraph), right (custom context menus; the native menu is suppressed), drag (sliders, sortable lists, drag-and-drop), or click at x,y. Target by text/ref/selector, or x,y = pixel in the last browser_screenshot image. Drag goes to to_text/to_ref/to_selector or by by_x/by_y CSS px.',
     schema: {
-      action: { type: 'string', enum: ['hover', 'double', 'right', 'drag', 'click'] }, text: { type: 'string' }, ...tgt,
+      action: { type: 'string', enum: ['hover', 'double', 'triple', 'right', 'drag', 'click'] }, text: { type: 'string' }, ...tgt,
       x: { type: 'number' }, y: { type: 'number' }, to_text: { type: 'string' }, to_ref: { type: 'number' }, to_selector: { type: 'string' },
       by_x: { type: 'number' }, by_y: { type: 'number' }, tab: { type: 'string' },
     }, required: ['action'],
@@ -686,6 +778,12 @@ ${js}
           for (const n of [1, 2]) { await ev('mousePressed', f.x, f.y, { button: 'left', clickCount: n }); await ev('mouseReleased', f.x, f.y, { button: 'left', clickCount: n }); }
           return `double-clicked ${f.desc}`;
         }
+        if (a.action === 'triple') {
+          await ev('mouseMoved', f.x, f.y);
+          for (const n of [1, 2, 3]) { await ev('mousePressed', f.x, f.y, { button: 'left', clickCount: n }); await ev('mouseReleased', f.x, f.y, { button: 'left', clickCount: n }); }
+          const sel = await p.eval('String(getSelection()).trim().slice(0, 120)').catch(() => '');
+          return `triple-clicked ${f.desc}${sel ? `; selected "${sel}"` : ''}`;
+        }
         if (a.action === 'right') {
           // runs after the page's own handlers: if none of them took the event, block the browser's native menu
           await p.eval(`addEventListener('contextmenu', e => { window.__cdpNative = !e.defaultPrevented; e.preventDefault(); }, { once: true })`);
@@ -701,7 +799,7 @@ ${js}
         if (a.by_x != null || a.by_y != null) to = { x: f.x + (+a.by_x || 0), y: f.y + (+a.by_y || 0), desc: `(${+a.by_x || 0}, ${+a.by_y || 0}) px away` };
         else {
           to = await point(a.to_ref, a.to_selector, a.to_text, null, null);
-          const b = await p.eval('(() => { const r = window.__cdp.dragFrom.getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 }; })()');
+          const b = await p.eval('(() => { const r = window.__cdp.box(window.__cdp.dragFrom); return { x: r.x + r.width / 2, y: r.y + r.height / 2 }; })()');
           f.x = b.x; f.y = b.y; // the source may have moved when the target was scrolled into view
         }
         const steps = 12;

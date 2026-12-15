@@ -1,6 +1,6 @@
 ---
 name: claude-md-doctor
-description: Check the instruction files Claude Code loads into every session — CLAUDE.md (project, parent folders, ~/.claude), .claude/CLAUDE.md, CLAUDE.local.md, .claude/rules, AGENTS.md, @imports and the auto-memory MEMORY.md — for broken or too-deep imports, files over the recommended 200 lines, MEMORY.md past the 200-line/25 KB load limit, references to files and npm scripts that no longer exist, secrets, a committed CLAUDE.local.md, and an AGENTS.md that is silently ignored. Shows what loads at launch and its token cost. Use when Claude ignores instructions, when setting up or cleaning a project's CLAUDE.md, or alongside claude-token-audit.
+description: "Check CLAUDE.md, AGENTS.md, .claude/rules, @imports and MEMORY.md for broken imports, files past load limits, dead references and secrets, with their token cost. Use when Claude ignores instructions or to clean up CLAUDE.md."
 ---
 
 # claude-md-doctor

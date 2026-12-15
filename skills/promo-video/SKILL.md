@@ -1,6 +1,6 @@
 ---
 name: promo-video
-description: Make promo videos of the user's own website, web app or extension — the real page recorded smoothly inside a phone (9:16 for Reels, Shorts, TikTok) and a browser window (16:9 for Fiverr gig videos, Reddit, YouTube), with a hook over the product in the first frame, bold chunked captions, cursor and tap effects, rehooks, a CTA that loops back to frame 0, optional music and edge-tts voiceover — then checked against a short-form video playbook. Use for "make a promo video of my site/app", "product demo video", "Reel/Short for my website", "Fiverr gig video", "turn my landing page into a video".
+description: "Make promo videos of the user's own site, app or extension: the real page recorded in a phone (9:16) or browser frame (16:9) with hook, captions, cursor effects, music or voiceover. Use for product demos, Reels/Shorts of a website or Fiverr gig videos."
 ---
 
 # promo-video

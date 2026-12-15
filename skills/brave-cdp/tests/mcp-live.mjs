@@ -74,6 +74,16 @@ try {
   await check('dialog opens with its controls listed', 'browser_click', { text: 'Delete account' }, r => /dialog open/.test(r.text) && /Confirm/.test(r.text));
   await check('click in dialog', 'browser_click', { text: 'Cancel' }, r => /dialog closed/.test(r.text));
   await check('shadow DOM button', 'browser_click', { text: 'Shadow go' }, r => /shadow ok/.test(r.text));
+  await check('button inside an iframe', 'browser_click', { text: 'Frame button' }, r => !r.err && /frame clicked/.test(r.text));
+  await check('type into an iframe field', 'browser_type', { field: 'Frame note', text: 'hi frame' }, r => !r.err);
+  await check('iframe field has the text', 'browser_eval', { js: 'document.getElementById("fr").contentDocument.getElementById("fn").value' }, r => r.text === 'hi frame');
+  await check('find by purpose: search bar', 'browser_find', { query: 'search bar' }, r => /^\[\d+\] input:search "Search products"/.test(r.text));
+  await check('find by purpose: login button', 'browser_find', { query: 'login button' }, r => /^\[\d+\] link "Sign in"/.test(r.text));
+  await check('read elements only', 'browser_read', { mode: 'elements' }, r => /Interactive elements/.test(r.text) && !/First sentence/.test(r.text));
+  await check('read article only', 'browser_read', { mode: 'article' }, r => /First sentence/.test(r.text) && !/Interactive elements/.test(r.text) && !/Hidden under banner/.test(r.text));
+  await check('triple click selects a paragraph', 'browser_mouse', { action: 'triple', selector: '#para' }, r => /selected "First sentence/.test(r.text));
+  await check('zoomed region screenshot', 'browser_screenshot', { region: [0, 0, 200, 100] }, r => !!r.image);
+  await check('read lists iframe elements', 'browser_read', {}, r => /button "Frame button"/.test(r.text) && /\[frame\]/.test(r.text));
   await check('div used as a button', 'browser_click', { text: 'Next step' }, r => /went to step 2/.test(r.text));
   await check('type by label', 'browser_type', { field: 'Email', text: 'me@example.com' }, r => /typed into input:text "Email"/.test(r.text));
   await check('clear and retype', 'browser_type', { field: 'Email', text: 'new@example.com', clear: true }, r => !r.err);

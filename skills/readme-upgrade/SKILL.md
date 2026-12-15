@@ -1,6 +1,6 @@
 ---
 name: readme-upgrade
-description: Audit a repo's README and check that what it says is true — title and one-line description at the top, Install/Usage/License sections, a LICENSE file that matches the badge and package.json, relative links and images that exist (with GitHub's case-sensitivity and heading-anchor slugs), http(s) links and badges that respond, and shell commands that call package.json scripts or files that don't exist or still contain placeholders. With --run it executes the safe commands (installs, tests, builds) in a temporary copy of the repo and reports which ones actually work. Use before publishing or open-sourcing a repo, when asked to improve or rewrite a README, or after moving files around.
+description: "Audit a README and check it's true: required sections, license match, links, images and badges that resolve, commands that exist; --run tries the safe commands. Use before publishing a repo or when improving a README."
 ---
 
 # readme-upgrade

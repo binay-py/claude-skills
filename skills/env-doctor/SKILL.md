@@ -1,6 +1,6 @@
 ---
 name: env-doctor
-description: Check a project's environment variables against its code — variables the code reads that .env.example doesn't document, stale keys nothing reads, keys unset in .env/.env.local (undefined at runtime), secrets exposed to the browser through VITE_/NEXT_PUBLIC_/REACT_APP_-style prefixes, real-looking keys inside .env.example, and .env files committed to git or missing from .gitignore. Never prints values. Use for "works on my machine" bugs, onboarding a repo, before open-sourcing or deploying, or when a variable is undefined.
+description: "Check a project's env vars against its code: undocumented, unused or unset keys, secrets exposed via VITE_/NEXT_PUBLIC_ prefixes, committed .env files. Never prints values. Use for undefined-variable bugs, onboarding or before deploying."
 ---
 
 # env-doctor

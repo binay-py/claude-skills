@@ -1,6 +1,6 @@
 ---
 name: mcp-audit
-description: Audit the MCP servers Claude Code loads and what they cost. Finds every server in ~/.claude.json (user and local scope), project .mcp.json files and installed or claude.ai-synced plugins, counts how often each one was actually called in the session logs, and flags servers you never use, duplicate and redundant copies, missing binaries, archived or test packages, and literal secrets in env, args, urls or headers (key name and type only, never the value). With --measure it starts each server, runs the MCP handshake and sizes its tool list in tokens and its startup time. Use when the user asks which MCP servers they need, why sessions start slowly or servers time out, how much context MCP tools take, or wants to clean up their MCP config.
+description: "Audit the MCP servers Claude Code loads: unused (from session logs), duplicate, broken, secrets in config, and with --measure their tool-list tokens and startup time. Use to clean up MCP config or find what slows sessions."
 ---
 
 # mcp-audit

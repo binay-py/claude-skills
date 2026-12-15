@@ -1,6 +1,6 @@
 ---
 name: thumbnail-maker
-description: Make YouTube and social thumbnails (1280x720, plus 1080x1920 Shorts/Reels and 1200x630 link previews) with Pillow - a large auto-fitted title with one highlighted keyword on a clean flat or blurred-photo background, plus either a real screenshot with a hand-drawn red circle and arrow (tech and tutorial style), or a person photo/cut-out that can stand in front of the text. Checks readability at YouTube search size, the squint test, and YouTube's timestamp corner, and writes a preview sheet. Use when the user asks for a thumbnail, cover image, video title card or gig image.
+description: "Make YouTube, Shorts and link-preview thumbnails with Pillow: big fitted title, one highlighted word, a real screenshot with circle and arrow or a person cut-out, plus readability checks. Use for thumbnails, cover images or gig images."
 ---
 
 # thumbnail-maker

@@ -1,6 +1,6 @@
 ---
 name: pwa-check
-description: Check whether a web app installs as a PWA and works offline, and say exactly what to fix. Opens it in a throwaway headless Chrome/Edge, asks Chrome for its own installability verdict over the DevTools Protocol, validates the manifest (name, start_url and scope, display, id, colors, 192/512 icons with their real pixel sizes, maskable icon, screenshots for the richer install dialog), apple-touch-icon, HTTPS and viewport, checks the service worker (registered, controls the page, fetch handler, scope, cache versioning), then goes offline and reloads start_url and a second page. Works on a live URL or a local build folder. Use when the user asks "why won't my app install", "make this a PWA", "is my manifest right", "check my service worker", "does it work offline", "add to home screen doesn't work", or after adding a manifest or service worker.
+description: "Check whether a web app installs as a PWA and works offline (Chrome's own verdict, manifest, icons, service worker, offline reload) and say what to fix. Use for \"why won't my app install\", \"make this a PWA\" or after adding a manifest or service worker."
 ---
 
 # pwa-check

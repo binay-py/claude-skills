@@ -6,14 +6,18 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ### Added
 - **skill-roi:** is each skill worth its tokens? Reads the local session logs and, per skill, weighs load tokens, context carried afterwards and the always-on description against what happened: were its scripts run, tool errors, interruptions, and whether the next message was a complaint or thanks, compared with turns that used no skill (and with turns where skill-router suggested it but it was not used). Verdicts WORTH IT / WASTING TOKENS / MIXED / UNUSED with reasons and example sessions; built-in skills are never marked for removal; resumed sessions are not double counted; `--sentiment` shows how a message is read. Tracks verdict changes between runs.
+- **brave-cdp MCP 1.3.0:** `browser_find` (elements by purpose, "search bar" / "login button", with synonyms, no model call), `browser_read` modes `elements` / `text` / `article`, triple click, zoomed `region` screenshots, and same-origin iframes searched, read, clicked and typed into. Gaps found by reading Claude in Chrome 1.0.112's shipped tool list. 97 live checks.
 - **brave-cdp MCP 1.2.0: `browser_control`**, one tool for more control of a tab: block URL patterns (or images/media/fonts), mock an API's response, emulate offline/slow3g/fast3g, get/set/clear the site's cookies and local/session storage, emulate dark mode, GPS location, time zone, locale and user agent, save the page as PDF, and run a saved job script (`~/.brave-cdp/jobs`) in one call. 21 new live checks (87 total).
 - **brave-cdp on Linux Wayland:** hidden pages are background tabs in the user's own window (pinned to 1280x900), because Wayland lets no app put windows off-screen or keep them minimized. `CDP_HIDDEN_MODE=tab|window` forces a mode. Headless browsers keep popups.
 
 ### Changed
+- **All skills:** descriptions cut to one or two lines each (~4,100 -> ~1,600 tokens loaded in every session), keeping the trigger phrases.
 - **brave-cdp:** screenshots default to 800 px wide (~600 tokens instead of ~1,500).
 - **brave-cdp:** works with a browser started with `--remote-debugging-port` (no Allow prompt): the live endpoint wins over a stale `DevToolsActivePort` file.
 
 ### Fixed
+- **promo-video, gif-maker, site-qa, visual-diff, pwa-check:** find Brave on every OS (promo-video and gif-maker missed it on Linux, so they failed on a machine with only Brave), plus Fedora's `brave-browser-stable` and `chromium-freeworld`, `/opt` installs and anything on PATH.
+- **New offline tests** for site-qa (planted broken link, image, console error, missing alt, sideways scroll), visual-diff (identical vs changed page, exit codes) and gif-maker (HTML and terminal GIFs), wired into CI.
 - **brave-cdp:** after a browser restart the relay kept reporting the old browser, so commands connected directly and each one showed its own Allow prompt. A running relay is now always used.
 
 ## [1.5.0] - 2026-11-19

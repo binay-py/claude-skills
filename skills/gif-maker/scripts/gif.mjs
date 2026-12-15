@@ -61,9 +61,10 @@ function encode({ inputArgs, chain = '', fps, width, colors = Number(opt('colors
 function findBrowser(soft) {
   if (process.env.BROWSER) return process.env.BROWSER;
   const P = process.env.PROGRAMFILES || 'C:/Program Files', P86 = process.env['PROGRAMFILES(X86)'] || 'C:/Program Files (x86)', L = process.env.LOCALAPPDATA || '';
-  const c = process.platform === 'win32' ? [`${P}/Google/Chrome/Application/chrome.exe`, `${L}/Google/Chrome/Application/chrome.exe`, `${P86}/Microsoft/Edge/Application/msedge.exe`, `${P}/Microsoft/Edge/Application/msedge.exe`, `${P}/BraveSoftware/Brave-Browser/Application/brave.exe`]
+  const c = process.platform === 'win32' ? [`${P}/Google/Chrome/Application/chrome.exe`, `${L}/Google/Chrome/Application/chrome.exe`, `${P86}/Microsoft/Edge/Application/msedge.exe`, `${P}/Microsoft/Edge/Application/msedge.exe`, `${P}/BraveSoftware/Brave-Browser/Application/brave.exe`, `${L}/BraveSoftware/Brave-Browser/Application/brave.exe`]
     : process.platform === 'darwin' ? ['/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', '/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge', '/Applications/Brave Browser.app/Contents/MacOS/Brave Browser', '/Applications/Chromium.app/Contents/MacOS/Chromium']
-    : ['/usr/bin/google-chrome', '/usr/bin/google-chrome-stable', '/usr/bin/chromium', '/usr/bin/chromium-browser', '/usr/bin/microsoft-edge', '/snap/bin/chromium'];
+    : ['/usr/bin/google-chrome', '/usr/bin/google-chrome-stable', '/usr/bin/chromium', '/usr/bin/chromium-browser', '/usr/bin/chromium-freeworld', '/usr/bin/microsoft-edge', '/usr/bin/microsoft-edge-stable', '/usr/bin/brave-browser', '/usr/bin/brave-browser-stable', '/opt/brave.com/brave/brave', '/opt/google/chrome/chrome', '/snap/bin/chromium',
+      ...(process.env.PATH || '').split(':').filter(Boolean).flatMap(d => ['google-chrome', 'chromium', 'chromium-browser', 'brave-browser', 'brave', 'microsoft-edge'].map(n => d + '/' + n))];
   return c.find(p => fs.existsSync(p)) || (soft ? null : die('no Chromium-based browser found; set BROWSER=/path/to/chrome'));
 }
 // Replaces the page's clock: requestAnimationFrame, performance.now, Date.now, setTimeout/setInterval and all

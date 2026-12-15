@@ -41,6 +41,9 @@
   <a href="/report.csv" download>Download report</a></section>
 <section id="late"></section>
 <section><a href="#second" onclick="setTimeout(() => out('Second page shown'), 300)">Go to second</a></section>
+<section><iframe id="fr" style="width:300px;max-width:100%;height:110px;border:1px solid #ccc" srcdoc="<button onclick=&quot;parent.out('frame clicked')&quot;>Frame button</button> <label>Frame note <input id=fn></label>"></iframe></section>
+<section><input type="search" placeholder="Search products"> <a href="#login">Sign in</a></section>
+<article><h2>Story</h2><p id="para">First sentence of the story. Second sentence that keeps going so there is enough text here to count as an article for the reader mode in the test page.</p><p>Another paragraph of article text, long enough together with the first one to pass the two hundred character bar.</p></article>
 <p id="out"></p>
 <div id="banner">We use cookies. <button onclick="document.getElementById('banner').remove()">Accept</button></div>
 <button id="under" onclick="out('under clicked')">Hidden under banner</button>

@@ -1,6 +1,6 @@
 ---
 name: link-preview-check
-description: Check how a URL looks when shared on WhatsApp, LinkedIn, X/Twitter, Facebook, Slack or iMessage — reads the raw HTML like their crawlers (no JavaScript), validates og:/twitter: tags and the og:image (absolute https, PNG/JPG not SVG, size, 1.91:1 ratio, weight), detects SPAs that serve the same title on every route, and writes an HTML page mocking each platform's card. Use when a shared link shows no image or the wrong title, before launching a site, or after adding Open Graph tags.
+description: "Check how a URL's share card looks on WhatsApp, LinkedIn, X, Facebook, Slack and iMessage: og:/twitter: tags, og:image rules, SPA same-title problems, with mock cards. Use when a shared link shows no image or the wrong title."
 ---
 
 # link-preview-check

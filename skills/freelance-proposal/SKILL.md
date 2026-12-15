@@ -1,6 +1,6 @@
 ---
 name: freelance-proposal
-description: Write Upwork proposals, Fiverr gig descriptions and cold client emails that get replies, built only from the freelancer's real work, then score them with proposal-lint (generic openers like "Dear Hiring Manager / I am writing to", AI-isms like leverage/seamless/delve, placeholders left in, I-focused pitch, no proof, no question, ignoring the job post, wrong length, weak 200-character preview). Use when the user pastes a job post, asks for a proposal, cover letter, gig description, or client outreach message.
+description: "Write Upwork proposals, Fiverr gig text and cold client emails from the freelancer's real work, then lint them for generic openers, AI-isms and missing proof. Use when the user pastes a job post or asks for a proposal or outreach message."
 ---
 
 # freelance-proposal

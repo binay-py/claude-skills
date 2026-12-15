@@ -1,6 +1,6 @@
 ---
 name: package-guard
-description: Supply-chain check for packages Claude installs. A PreToolUse hook that reads npm/pnpm/yarn/bun/npx and pip/uv/poetry/pipx install commands, looks each package up on the public npm or PyPI registry, blocks names that don't exist (hallucinated packages, "slopsquatting"), and asks the user first when a name looks like a typo of a popular package, was first published under 30 days ago, has under 100 weekly downloads, is deprecated, or is an obscure package with install scripts. Use when the user wants protection from Claude installing made-up or typosquatted packages, asks whether a package is safe or real, or before running an install command copied from an AI answer.
+description: "A hook that checks packages before Claude installs them (npm, pip and friends): blocks names that don't exist and asks first for typosquats and new, tiny or deprecated packages. Use against hallucinated packages or to check a package is real."
 ---
 
 # package-guard

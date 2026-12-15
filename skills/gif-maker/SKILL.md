@@ -1,6 +1,6 @@
 ---
 name: gif-maker
-description: Make sharp, small, attractive animated GIFs (plus MP4/WebP) for READMEs, docs, social posts, Slack and product pages — from an HTML/CSS/JS animation (recorded frame-by-frame on a virtual clock, so motion is perfectly smooth and identical every run), a scripted terminal session (typed commands + real output), a video clip (trim, crop, speed, caption) or a set of images (slideshow with transitions). Two-pass palette, good dithering, and an automatic size budget (default 5 MB) that lowers fps → colors → width until it fits. Use whenever the user wants a GIF, an animated demo, a README animation, a terminal recording, or to shrink a GIF.
+description: "Make sharp, small GIFs (plus MP4/WebP) from an HTML animation, a scripted terminal session, a video clip or images, fitted to a size budget. Use for README or demo GIFs, terminal recordings, or shrinking a GIF."
 ---
 
 # gif-maker
