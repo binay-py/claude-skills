@@ -11,7 +11,7 @@ import path from 'node:path';
 import { connect, page, tabs, waitEvent } from './cdp.mjs';
 import { extensions, formatErrors } from './ext.mjs';
 
-const VERSION = '1.1.0';
+const VERSION = '1.2.0';
 let cdp = null;
 const pages = new Map();     // short id -> page object (tabs this server opened or attached to)
 const owned = new Set();     // short ids of tabs this server opened (closed, not just detached, by browser_close)
@@ -72,6 +72,15 @@ function listen(c) {
       case 'Network.responseReceived': { const r = s.net.get(P.requestId); if (r) { r.status = P.response.status; r.mime = P.response.mimeType; } break; }
       case 'Network.loadingFinished': { const r = s.net.get(P.requestId); if (r) { r.size = P.encodedDataLength; r.done = true; } break; }
       case 'Network.loadingFailed': { const r = s.net.get(P.requestId); if (r) { r.failed = P.canceled ? 'canceled' : P.errorText; r.done = true; } break; }
+      case 'Fetch.requestPaused': { // browser_control mock: answer matching requests, let the rest through
+        const mk = (s.mocks || []).find(x => x.re.test(P.request.url));
+        if (mk) {
+          mk.hits++;
+          c.send('Fetch.fulfillRequest', { requestId: P.requestId, responseCode: mk.status, body: Buffer.from(mk.body).toString('base64'),
+            responseHeaders: [{ name: 'content-type', value: mk.type }, { name: 'access-control-allow-origin', value: '*' }] }, m.sessionId).catch(() => {});
+        } else c.send('Fetch.continueRequest', { requestId: P.requestId }, m.sessionId).catch(() => {});
+        break;
+      }
       case 'Page.javascriptDialogOpening': s.dialog = { type: P.type, message: P.message, defaultPrompt: P.defaultPrompt }; break;
       case 'Page.javascriptDialogClosed': s.dialog = null; break;
       case 'Page.screencastFrame': {
@@ -398,12 +407,31 @@ async function load(p, url) {
 async function describe(p) {
   return `tab ${sid(p.targetId)}: ${await p.eval('document.title').catch(() => '')}\n${await p.eval('location.href').catch(() => '')}`;
 }
+// Saved job scripts (node cdp.mjs record ... --out <file>): run one in a child process through the same
+// relay/browser, so a whole multi-step task costs one tool call. Default folder ~/.brave-cdp/jobs (CDP_JOBS).
+const JOBS = process.env.CDP_JOBS || path.join(os.homedir(), '.brave-cdp', 'jobs');
+async function runJob(a, op) {
+  if (op === 'list' || !a.file) {
+    const l = fs.existsSync(JOBS) ? fs.readdirSync(JOBS).filter(f => f.endsWith('.mjs')) : [];
+    return l.length ? `jobs in ${JOBS}:\n` + l.join('\n') : `no jobs in ${JOBS} yet (save them there with: node cdp.mjs record <url> --out ${JOBS}/name.mjs)`;
+  }
+  const f = [a.file, path.join(JOBS, a.file), path.join(JOBS, a.file + '.mjs')].map(x => path.resolve(x)).find(x => fs.existsSync(x));
+  if (!f) throw new Error(`no job "${a.file}" (looked in ${JOBS})`);
+  acted = true;
+  const { spawn } = await import('node:child_process');
+  return new Promise(res => {
+    const ch = spawn(process.execPath, [path.join(path.dirname(new URL(import.meta.url).pathname), 'cdp.mjs'), 'run', f, ...(a.args || [])], { env: process.env });
+    let out = ''; ch.stdout.on('data', d => out += d); ch.stderr.on('data', d => out += d);
+    const t = setTimeout(() => ch.kill(), 10 * 60000);
+    ch.on('close', code => { clearTimeout(t); out = out.trim(); res(`job ${path.basename(f)} ${code === 0 ? 'finished' : 'FAILED (exit ' + code + ')'}\n` + (out.length > 4000 ? '…' + out.slice(-4000) : out)); });
+  });
+}
 const tgt = { ref: { type: 'number', description: 'element number from browser_read' }, selector: { type: 'string', description: 'CSS selector' } };
 
 const TOOLS = {
   browser_open: {
     retry: false,
-    description: "Open a URL in a new tab of the user's own browser (logged-in sessions). Runs hidden in an off-screen window by default so the user can keep working; visible:true opens it in the user's window. Returns the tab id. Then use browser_read to see the page.",
+    description: "Open a URL in a new tab of the user's own browser (logged-in sessions). Runs hidden by default (no window on screen) so the user can keep working; visible:true opens it as a normal tab. Returns the tab id. Then use browser_read to see the page.",
     schema: { url: { type: 'string' }, visible: { type: 'boolean' } }, required: ['url'],
     async run({ url, visible }) {
       const p = await page(await browser(), { visible: !!visible });
@@ -586,11 +614,11 @@ const TOOLS = {
   },
   browser_screenshot: {
     retry: true,
-    description: 'Screenshot (JPEG) of the visible tab, the full page, or one element (text, ref or selector). `width` caps the image width (default 1280; 800 is often enough and costs fewer tokens). Costs far more than browser_read; use it when layout or images matter.',
+    description: 'Screenshot (JPEG) of the visible tab, the full page, or one element (text, ref or selector). `width` caps the image width (default 800, ~600 tokens; raise it only for small text). Costs far more than browser_read; use it when layout or images matter.',
     schema: { text: { type: 'string' }, ...tgt, width: { type: 'number' }, full_page: { type: 'boolean' }, tab: { type: 'string' } },
     async run(a) {
       const p = await getPage(a.tab), spec = specOf(a.ref, a.selector, a.text);
-      const maxW = Math.max(200, Math.min(+a.width || 1280, 2000));
+      const maxW = Math.max(200, Math.min(+a.width || 800, 2000));
       const m = await p.send('Page.getLayoutMetrics');
       let clip;
       if (spec) {
@@ -858,8 +886,83 @@ ${js}
       return out.join('\n');
     },
   },
+  browser_control: {
+    description: 'More control of a tab. action: block (patterns like "*.png*", or op images|media|fonts|off), mock (fake the response of requests matching `url` glob with status/body; op off clears), network (op offline|slow3g|fast3g|off), cookies (op get|set|clear, this site only), storage (op get|set|clear; session:true = sessionStorage), emulate (dark, geo "lat,lon", timezone, locale, ua; op reset), pdf (save page to `file`), job (run a saved job script: `file` name or path, `args`; op list).',
+    schema: { action: { type: 'string', enum: ['block', 'mock', 'network', 'cookies', 'storage', 'emulate', 'pdf', 'job'] }, op: { type: 'string' }, patterns: { type: 'array', items: { type: 'string' } }, url: { type: 'string' }, status: { type: 'number' }, body: { type: 'string' }, content_type: { type: 'string' }, name: { type: 'string' }, value: { type: 'string' }, session: { type: 'boolean' }, dark: { type: 'boolean' }, geo: { type: 'string' }, timezone: { type: 'string' }, locale: { type: 'string' }, ua: { type: 'string' }, file: { type: 'string' }, args: { type: 'array', items: { type: 'string' } }, tab: { type: 'string' } }, required: ['action'],
+    async run(a) {
+      const op = (a.op || '').toLowerCase();
+      if (a.action === 'job') return runJob(a, op);
+      const p = await getPage(a.tab), s = p.state, c = await browser();
+      const href = await p.eval('location.href');
+      switch (a.action) {
+        case 'block': {
+          const PRE = { images: ['*.png*', '*.jpg*', '*.jpeg*', '*.gif*', '*.webp*', '*.avif*', '*.svg*', '*.ico*'], media: ['*.mp4*', '*.webm*', '*.m3u8*', '*.mp3*', '*.m4a*', '*.ogg*', '*.wav*'], fonts: ['*.woff*', '*.ttf*', '*.otf*', '*.eot*'] };
+          s.blocked = op === 'off' ? [] : [...new Set([...(s.blocked || []), ...(PRE[op] || []), ...(a.patterns || [])])];
+          await p.send('Network.setBlockedURLs', { urls: s.blocked });
+          return s.blocked.length ? `blocking ${s.blocked.length} pattern(s): ${s.blocked.join(' ')} (from the next request on; reload for the page itself)` : 'blocking nothing';
+        }
+        case 'mock': {
+          if (op === 'off') { s.mocks = []; await p.send('Fetch.disable').catch(() => {}); return 'mocks cleared'; }
+          if (!a.url) throw new Error('give url, a glob like "*/api/user*"');
+          const re = new RegExp('^' + a.url.replace(/[.+?^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*') + '$');
+          s.mocks = [...(s.mocks || []).filter(x => x.glob !== a.url), { glob: a.url, re, status: +a.status || 200, body: a.body ?? '{}', type: a.content_type || (/^\s*[[{]/.test(a.body ?? '{}') ? 'application/json' : 'text/plain'), hits: 0 }];
+          await p.send('Fetch.enable', { patterns: s.mocks.map(x => ({ urlPattern: x.glob })) });
+          return `mocking ${s.mocks.map(x => `${x.glob} -> ${x.status}`).join(', ')}`;
+        }
+        case 'network': {
+          const N = { offline: [true, 0, -1, -1], slow3g: [false, 400, 50000, 50000], fast3g: [false, 150, 200000, 93750], off: [false, 0, -1, -1] }[op];
+          if (!N) throw new Error('op: offline, slow3g, fast3g or off');
+          await p.send('Network.emulateNetworkConditions', { offline: N[0], latency: N[1], downloadThroughput: N[2], uploadThroughput: N[3] });
+          return op === 'off' ? 'network back to normal' : `network now ${op}`;
+        }
+        case 'cookies': {
+          const list = async () => (await p.send('Network.getCookies', { urls: [href] })).cookies;
+          if (op === 'set') { if (!a.name) throw new Error('give name and value'); await p.send('Network.setCookie', { name: a.name, value: a.value ?? '', url: href }); return `cookie ${a.name} set for ${new URL(href).hostname}`; }
+          if (op === 'clear') { const l = await list(); for (const k of l) await p.send('Network.deleteCookies', { name: k.name, domain: k.domain, path: k.path }); return `deleted ${l.length} cookie(s) of ${new URL(href).hostname}`; }
+          const l = (await list()).filter(k => !a.name || k.name === a.name);
+          return l.map(k => `${k.name}=${k.value.length > 60 ? k.value.slice(0, 60) + '…' : k.value}  ${k.domain}${k.path}${k.httpOnly ? ' httpOnly' : ''}${k.expires > 0 ? ' expires ' + new Date(k.expires * 1000).toISOString().slice(0, 10) : ' session'}`).join('\n') || 'no cookies';
+        }
+        case 'storage': {
+          const st = a.session ? 'sessionStorage' : 'localStorage';
+          if (op === 'set') { await p.eval(`${st}.setItem(${JSON.stringify(a.name)}, ${JSON.stringify(a.value ?? '')})`); return `${st}.${a.name} set`; }
+          if (op === 'clear') return `cleared ${await p.eval(`(() => { const n = ${st}.length; ${a.name ? `${st}.removeItem(${JSON.stringify(a.name)}); return 1` : `${st}.clear(); return n`}; })()`)} item(s) of ${st}`;
+          const kv = await p.eval(`Object.entries(${st})`);
+          return kv.filter(([k]) => !a.name || k === a.name).map(([k, v]) => `${k} = ${v.length > 200 ? v.slice(0, 200) + '…' : v}`).join('\n') || `${st} is empty`;
+        }
+        case 'emulate': {
+          const done = [];
+          if (op === 'reset') {
+            await p.send('Emulation.setEmulatedMedia', { features: [] }); await p.send('Emulation.clearGeolocationOverride');
+            await p.send('Emulation.setTimezoneOverride', { timezoneId: '' }).catch(() => {}); await p.send('Emulation.setLocaleOverride', {}).catch(() => {});
+            await p.send('Emulation.setUserAgentOverride', { userAgent: (await c.send('Browser.getVersion')).userAgent });
+            return 'emulation reset';
+          }
+          if (a.dark !== undefined) { await p.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: a.dark ? 'dark' : 'light' }] }); done.push(a.dark ? 'dark mode' : 'light mode'); }
+          if (a.geo) {
+            const [latitude, longitude] = a.geo.split(',').map(Number);
+            if (!isFinite(latitude) || !isFinite(longitude)) throw new Error('geo is "lat,lon", e.g. "27.7172,85.3240"');
+            await c.send('Browser.grantPermissions', { permissions: ['geolocation'], origin: new URL(href).origin }).catch(() => {});
+            await p.send('Emulation.setGeolocationOverride', { latitude, longitude, accuracy: 20 }); done.push(`location ${latitude},${longitude}`);
+          }
+          if (a.timezone) { await p.send('Emulation.setTimezoneOverride', { timezoneId: a.timezone }); done.push('timezone ' + a.timezone); }
+          if (a.locale) { await p.send('Emulation.setLocaleOverride', { locale: a.locale }); done.push('locale ' + a.locale); }
+          if (a.ua) { await p.send('Emulation.setUserAgentOverride', { userAgent: a.ua, acceptLanguage: a.locale }); done.push('user agent'); }
+          if (!done.length) throw new Error('give dark, geo, timezone, locale or ua (or op reset)');
+          return done.join(', ') + ' (this tab only; reload if the page read it at load)';
+        }
+        case 'pdf': {
+          const title = (await p.eval('document.title').catch(() => '')) || 'page';
+          const out = path.resolve(a.file || path.join(os.homedir(), 'Downloads', title.replace(/[^\w\- ]+/g, '').trim().slice(0, 60).replace(/ +/g, '-') + '.pdf'));
+          const r = await p.send('Page.printToPDF', { printBackground: true, preferCSSPageSize: true });
+          fs.mkdirSync(path.dirname(out), { recursive: true }); fs.writeFileSync(out, Buffer.from(r.data, 'base64'));
+          return `saved ${out} (${(fs.statSync(out).size / 1024).toFixed(0)} KB)`;
+        }
+      }
+      throw new Error('unknown action ' + a.action);
+    },
+  },
   browser_show: {
-    description: "Bring a hidden tab's window onto the screen, e.g. so the user can log in or solve a CAPTCHA. It hides again when the tab is closed.",
+    description: "Show a hidden tab to the user (e.g. to log in or solve a CAPTCHA).",
     schema: { tab: { type: 'string' } },
     async run({ tab }) { await (await getPage(tab)).show(); return 'shown on screen'; },
   },

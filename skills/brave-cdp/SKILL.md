@@ -11,6 +11,8 @@ description: Drive the user's own logged-in Brave, Chrome or Edge over the Chrom
 Modern Chromium browsers (Brave, Chrome 144+, Edge) show an **"Allow remote debugging?"** prompt for EVERY new DevTools connection, with no "always allow". Many small probe scripts = many prompts = an annoyed user.
 - Plan the whole browser task first, then run it as ONE job script (`run job.mjs`) with adaptive steps and full logging.
 - For long sessions with many steps, ask the user once if they want the relay (`node cdp.mjs relay`, run in the background). It holds one approved connection and every later command reuses it automatically. Stop it when the work is done.
+- While a relay is running, every command goes through it, even right after a browser restart when the relay hasn't reconnected yet. Commands never open their own connection next to it, since each extra connection would show its own Allow prompt.
+- On `brave://` / `chrome://` settings pages, click the page's own buttons rather than calling `chrome.send(...)` handlers directly: a handler given a wrong or missing argument crashes the WHOLE browser (seen with `setDefaultSearchEngine`: engine ids are strings like `"db:3"`).
 - The relay survives browser restarts: when the browser closes it waits, and when a new browser instance starts it reconnects by itself (one Allow click). It retries once per new browser instance and at most once a minute when a job needs the browser, so it never loops on the Allow prompt.
 
 ## Setup (user does this once)
@@ -40,6 +42,8 @@ node cdp.mjs relay                             # optional: keep one connection o
 - **Pages:** `browser_open`, `browser_tabs`, `browser_navigate`, `browser_read`, `browser_wait`, `browser_scroll`, `browser_screenshot`, `browser_show`, `browser_close`
 - **Acting:** `browser_click`, `browser_type`, `browser_select` (native and custom dropdowns), `browser_upload`, `browser_key`, `browser_mouse` (hover, double, right, drag, click at a screenshot pixel), `browser_dialog` (alert/confirm/prompt), `browser_download`, `browser_batch` (several steps in one call)
 - **Debugging:** `browser_logs` (console messages and network requests, with response bodies), `browser_viewport` (iPhone, Android, tablet emulation), `browser_record` (MP4 or GIF of the tab, needs ffmpeg), `browser_eval`, `browser_extension`
+- **Control (one tool, `browser_control`):** `block` URL patterns (or images/media/fonts), `mock` an API's response, `network` offline/slow3g/fast3g, `cookies` and `storage` get/set/clear for the current site, `emulate` dark mode, GPS location, time zone, locale, user agent, `pdf` save the page, `job` run a saved job script (default folder `~/.brave-cdp/jobs`, or `CDP_JOBS`) so a whole recorded task is one call.
+- **Tokens:** screenshots default to 800 px wide (~600 tokens); prefer `browser_read` (text) and the "what changed" summaries that actions return over screenshots.
 ```
 claude mcp add --scope user brave-cdp -e CDP_BROWSER=brave -- node /path/to/skills/brave-cdp/scripts/mcp.mjs
 ```
@@ -54,7 +58,8 @@ claude mcp add --scope user brave-cdp -e CDP_BROWSER=brave -- node /path/to/skil
 
 ## Background mode (default)
 New tabs from `page({ url })` open **hidden**: in a browser window parked off-screen, without taking the user's focus, with focus emulated so sites behave as if watched (animations run, videos play, clicks and screenshots work). The user keeps using the browser and other apps while a job runs. It costs no extra tokens.
-- Each hidden tab is its own off-screen **popup** window. Links from other apps (gh auth, email, chat) always open in the user's normal window, never in a popup. Each popup is closed when its page is closed, so nothing is left behind after a job. Creating a window can take focus once on Windows; set `CDP_KEEP_WINDOW=1` to keep up to two idle popups for reuse instead (the relay then makes one at start-up).
+- **Linux on Wayland** (GNOME, KDE): apps can't put their windows off-screen there, and 'minimized' opens maximized, so a popup would land in the middle of the user's screen. Hidden tabs are **background tabs in the user's own window** instead: no window appears and focus isn't taken, and they still render at full speed, screenshot and take real clicks. Detected from `XDG_SESSION_TYPE`/`WAYLAND_DISPLAY`; `CDP_HIDDEN_MODE=tab|window` forces a mode. `p.show()` switches to the tab. (`Target.createTarget({ hidden: true })` makes no tab at all but never paints, so no screenshots or clicks: not used.)
+- Elsewhere (Windows, macOS, X11) each hidden tab is its own off-screen **popup** window. Links from other apps (gh auth, email, chat) always open in the user's normal window, never in a popup. Each popup is closed when its page is closed, so nothing is left behind after a job. Creating a window can take focus once on Windows; set `CDP_KEEP_WINDOW=1` to keep up to two idle popups for reuse instead (the relay then makes one at start-up).
 - With `CDP_KEEP_WINDOW=1`, idle popups show in Alt+Tab as "Claude is working here (hidden)". `cleanup --all` closes them.
 - `await p.show()` moves the window on screen, e.g. to hand a login or CAPTCHA to the user. It goes back off-screen when the page closes.
 - `page({ url, visible: true })` (or `CDP_VISIBLE=1`) opens a normal tab in the user's window instead.

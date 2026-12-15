@@ -53,6 +53,12 @@ export async function findEndpoint() {
     const f = path.join(dir, 'DevToolsActivePort');
     if (fs.existsSync(f)) {
       const [port, wsPath] = fs.readFileSync(f, 'utf8').trim().split(/\r?\n/);
+      // Started with --remote-debugging-port, the browser answers /json/version (and never asks Allow) but
+      // doesn't rewrite this file, so it can be stale: trust the live answer. Allow-prompt mode returns 404.
+      try {
+        const r = await fetch(`http://127.0.0.1:${port}/json/version`, { signal: AbortSignal.timeout(800) });
+        if (r.ok) { const u = (await r.json()).webSocketDebuggerUrl; if (u) return u; }
+      } catch {}
       return `ws://127.0.0.1:${port}${wsPath}`;
     }
   }
@@ -110,7 +116,10 @@ class RelayCDP {
       if (!r.ok) return null;
       // CDP_URL / CDP_BROWSER / CDP_PORT pick a browser: only use the relay if it is connected to that one
       const want = process.env.CDP_URL || process.env.CDP_BROWSER || process.env.CDP_PORT ? await findEndpoint().catch(() => null) : null;
-      if (!want || (await r.json()).url === want) return new RelayCDP(token);
+      // A relay that is not connected yet still gets the job: it attaches to the current browser itself, so
+      // the user clicks Allow once for the relay instead of once for every job that would connect directly.
+      const h = await r.json();
+      if (!want || h.url === want || !h.connected) return new RelayCDP(token);
     } catch {}
     return null;
   }
@@ -190,6 +199,21 @@ const KEYS = { Enter: 13, Tab: 9, Escape: 27, Backspace: 8, ArrowDown: 40, Arrow
 // focus emulated so pages behave as if the user were looking at them. The user keeps working meanwhile.
 // { visible: true } (or CDP_VISIBLE=1) opens a normal tab in the user's window instead.
 const OFF = -20000, HIDDEN_SIZE = { width: 1280, height: 900 };
+// Wayland (GNOME, KDE...) lets no app place its windows off-screen or keep them minimized: a "hidden" popup
+// lands in the middle of the user's screen (and windowState 'minimized' opens MAXIMIZED). There, hidden tabs
+// are BACKGROUND TABS in the user's own window instead: no window ever appears, focus is not taken, and they
+// still paint at full speed, screenshot and take real clicks (measured on Fedora/GNOME + Brave 1.101).
+// Target.createTarget({ hidden: true }) makes no window either, but never paints: no screenshots or clicks.
+// CDP_HIDDEN_MODE=tab|window forces one mode anywhere.
+const TAB_MODE = process.env.CDP_HIDDEN_MODE ? process.env.CDP_HIDDEN_MODE === 'tab'
+  : process.platform === 'linux' && (process.env.XDG_SESSION_TYPE === 'wayland' || !!process.env.WAYLAND_DISPLAY);
+// A headless browser has no screen to hide from, and its background tabs never paint: keep popups there.
+const headlessOf = new WeakMap();
+async function useTabMode(cdp) {
+  if (!TAB_MODE || process.env.CDP_HIDDEN_MODE === 'tab') return TAB_MODE;
+  if (!headlessOf.has(cdp)) headlessOf.set(cdp, await cdp.send('Browser.getVersion').then(v => /Headless/i.test(v.userAgent + v.product), () => false));
+  return !headlessOf.get(cdp);
+}
 const WORK = 'data:text/html,<title>Claude is working here (hidden)</title><body style=background:%23111>';
 // Hidden tabs: see the popup pool below. Popups are created via window.open (minimized temp window first, so
 // nothing flashes), parked off-screen (minimized windows render at ~2 fps and screenshot slowly).
@@ -275,10 +299,11 @@ async function releaseWorkTab(cdp, targetId) {
 export async function page(cdp, { url = 'about:blank', match, targetId, background = false, visible = process.env.CDP_VISIBLE === '1' } = {}) {
   let target = targetId ? (await tabs(cdp)).find(t => t.targetId === targetId) : match && (await tabs(cdp)).find(t => t.url.includes(match));
   if (targetId && !target) throw new Error('no open tab with id ' + targetId);
-  let created = false, hidden = false, windowId;
+  let created = false, hidden = false, windowId, tabMode = false;
   if (!target) {
     hidden = !visible;
-    if (hidden) ({ targetId: target, windowId } = await openInWorkWindow(cdp));
+    if (hidden && await useTabMode(cdp)) tabMode = true, target = (await cdp.send('Target.createTarget', { url: 'about:blank', background: true })).targetId;
+    else if (hidden) ({ targetId: target, windowId } = await openInWorkWindow(cdp));
     else target = (await cdp.send('Target.createTarget', { url, background })).targetId;
     target = { targetId: target }; created = true;
     writeLedger([...readLedger(), { targetId: target.targetId, pid: process.pid, ...(windowId ? { workWindow: windowId } : {}) }]);
@@ -288,6 +313,8 @@ export async function page(cdp, { url = 'about:blank', match, targetId, backgrou
   if (hidden) {
     await send('Emulation.setFocusEmulationEnabled', { enabled: true }).catch(() => {});
     await send('Runtime.evaluate', { expression: 'window.opener = null' }).catch(() => {});
+    // a background tab takes the size of the user's window: pin it to the same size as hidden popups
+    if (tabMode) await send('Emulation.setDeviceMetricsOverride', { ...HIDDEN_SIZE, deviceScaleFactor: 1, mobile: false }).catch(() => {});
     if (url !== 'about:blank') await send('Page.navigate', { url });
   }
 
@@ -314,7 +341,13 @@ export async function page(cdp, { url = 'about:blank', match, targetId, backgrou
     front: () => hidden ? send('Emulation.setFocusEmulationEnabled', { enabled: true }) : send('Page.bringToFront'),
     // Move a hidden tab's window onto the screen (e.g. to hand a login or CAPTCHA to the user).
     async show({ left = 80, top = 60, ...size } = {}) {
-      if (!hidden || !windowId) return send('Page.bringToFront');
+      if (!hidden) return send('Page.bringToFront');
+      if (!windowId) { // background tab: switch to it in the user's window
+        hidden = false; p.hidden = false;
+        if (tabMode) await send('Emulation.clearDeviceMetricsOverride').catch(() => {});
+        await send('Emulation.setFocusEmulationEnabled', { enabled: false }).catch(() => {});
+        return send('Page.bringToFront');
+      }
       await cdp.send('Browser.setWindowBounds', { windowId, bounds: { left, top, ...HIDDEN_SIZE, ...size, windowState: 'normal' } });
       hidden = false; p.hidden = false;
       await send('Emulation.setFocusEmulationEnabled', { enabled: false }).catch(() => {});
@@ -433,11 +466,12 @@ async function relay() {
       c.on(push);
       c.onclose = () => {
         if (cdp !== c) return;
-        cdp = null; console.log(`[${stamp()}] browser connection closed; waiting for the browser to come back`);
+        cdp = null; url = null; // forget the old browser, so /health reports the current one
+        console.log(`[${stamp()}] browser connection closed; waiting for the browser to come back`);
         push({ method: 'Relay.browserDisconnected', params: {} });
       };
       console.log(`[${stamp()}] connected`);
-      if (KEEP && process.env.CDP_VISIBLE !== '1') await workWindow(c).catch(e => console.log('could not prepare the hidden work window: ' + e.message));
+      if (KEEP && !TAB_MODE && process.env.CDP_VISIBLE !== '1') await workWindow(c).catch(e => console.log('could not prepare the hidden work window: ' + e.message));
       return c;
     })().catch(e => { failedFor = url || 'start'; console.log(`[${stamp()}] not connected: ${e.message}`); throw e; })
       .finally(() => { connecting = null; });

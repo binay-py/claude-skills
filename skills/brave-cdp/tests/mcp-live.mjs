@@ -38,7 +38,7 @@ if (!ws) throw new Error('browser did not start');
 const up = path.join(profile, 'clip.mp4'), up2 = path.join(profile, 'face.png');
 fs.writeFileSync(up, 'fake video'); fs.writeFileSync(up2, 'fake png');
 
-const mcp = spawn(process.execPath, [path.join(here, '../scripts/mcp.mjs')], { env: existing ? { ...process.env } : { ...process.env, CDP_URL: ws, CDP_RELAY_PORT: '9399' }, stdio: ['pipe', 'pipe', 'inherit'] });
+const mcp = spawn(process.execPath, [path.join(here, '../scripts/mcp.mjs')], { env: existing ? { ...process.env, CDP_JOBS: path.join(profile, 'jobs') } : { ...process.env, CDP_URL: ws, CDP_RELAY_PORT: '9399', CDP_JOBS: path.join(profile, 'jobs') }, stdio: ['pipe', 'pipe', 'inherit'] });
 let buf = '', id = 0; const waiting = new Map();
 mcp.stdout.on('data', d => { buf += d; let i; while ((i = buf.indexOf('\n')) >= 0) { const m = JSON.parse(buf.slice(0, i)); buf = buf.slice(i + 1); waiting.get(m.id)?.(m); } });
 const rpc = (method, params) => new Promise(r => { const n = ++id; waiting.set(n, r); mcp.stdin.write(JSON.stringify({ jsonrpc: '2.0', id: n, method, params }) + '\n'); });
@@ -134,6 +134,32 @@ try {
   }
   await check('navigate reloads', 'browser_navigate', { url: site + '?again' }, r => /\?again/.test(r.text));
   await check('read after navigate', 'browser_read', { in_view_only: true }, r => /Test page/.test(r.text));
+  // browser_control
+  const ev = async expr => (await call('browser_eval', { js: expr })).text;
+  await check('mock an API', 'browser_control', { action: 'mock', url: '*/api/mocked*', body: '{"fake":42}' }, r => /mocking/.test(r.text));
+  { const t = await ev(`(await (await fetch('/api/mocked')).json()).fake`); t === '42' ? pass++ : failed++; console.log(`${t === '42' ? 'ok  ' : 'FAIL'} mocked fetch returns the fake body${t === '42' ? '' : ': ' + t}`); }
+  await check('mock off', 'browser_control', { action: 'mock', op: 'off' }, r => /cleared/.test(r.text));
+  await check('block a URL', 'browser_control', { action: 'block', patterns: ['*api/ok*'] }, r => /blocking 1/.test(r.text));
+  { const t = await ev(`await fetch('/api/ok').then(() => 'loaded', () => 'blocked')`); t.includes('blocked') ? pass++ : failed++; console.log(`${t.includes('blocked') ? 'ok  ' : 'FAIL'} blocked request fails${t.includes('blocked') ? '' : ': ' + t}`); }
+  await check('block off', 'browser_control', { action: 'block', op: 'off' }, r => /nothing/.test(r.text));
+  await check('offline', 'browser_control', { action: 'network', op: 'offline' }, r => /offline/.test(r.text));
+  { const t = await ev(`await fetch('/api/ok?x=' + Math.random()).then(() => 'online', () => 'offline')`); t.includes('offline') ? pass++ : failed++; console.log(`${t.includes('offline') ? 'ok  ' : 'FAIL'} fetch fails while offline${t.includes('offline') ? '' : ': ' + t}`); }
+  await check('network back', 'browser_control', { action: 'network', op: 'off' }, r => /normal/.test(r.text));
+  await check('cookie set', 'browser_control', { action: 'cookies', op: 'set', name: 'cdptest', value: 'yum' }, r => /set/.test(r.text));
+  await check('cookie get', 'browser_control', { action: 'cookies', name: 'cdptest' }, r => /cdptest=yum/.test(r.text));
+  await check('cookie clear', 'browser_control', { action: 'cookies', op: 'clear' }, r => /deleted [1-9]/.test(r.text));
+  await check('storage set', 'browser_control', { action: 'storage', op: 'set', name: 'k1', value: 'v1' }, r => /set/.test(r.text));
+  await check('storage get', 'browser_control', { action: 'storage', name: 'k1' }, r => /k1 = v1/.test(r.text));
+  await check('storage clear', 'browser_control', { action: 'storage', op: 'clear' }, r => /cleared/.test(r.text));
+  await check('dark mode + timezone', 'browser_control', { action: 'emulate', dark: true, timezone: 'Asia/Kathmandu' }, r => /dark mode/.test(r.text));
+  { const t = await ev(`matchMedia('(prefers-color-scheme: dark)').matches + ' ' + Intl.DateTimeFormat().resolvedOptions().timeZone`); const ok = /true Asia\/Kath?mandu/.test(t); ok ? pass++ : failed++; console.log(`${ok ? 'ok  ' : 'FAIL'} page sees dark mode and timezone${ok ? '' : ': ' + t}`); }
+  await check('emulate reset', 'browser_control', { action: 'emulate', op: 'reset' }, r => /reset/.test(r.text));
+  await check('save as PDF', 'browser_control', { action: 'pdf', file: path.join(profile, 'page.pdf') }, r => /saved/.test(r.text) && fs.readFileSync(path.join(profile, 'page.pdf')).slice(0, 4).toString() === '%PDF');
+  fs.mkdirSync(path.join(profile, 'jobs'), { recursive: true });
+  fs.writeFileSync(path.join(profile, 'jobs', 'hello.mjs'), "export default async ({ tabs, log }) => log('hello job, tabs: ' + (await tabs()).length);");
+  await check('job list', 'browser_control', { action: 'job', op: 'list' }, r => /hello\.mjs/.test(r.text));
+  await check('job run', 'browser_control', { action: 'job', file: 'hello' }, r => /finished/.test(r.text) && /hello job, tabs: \d+/.test(r.text));
+
   await check('close', 'browser_close', {}, r => r.text === 'closed');
 } finally {
   mcp.stdin.end(); await sleep(300); mcp.kill();
