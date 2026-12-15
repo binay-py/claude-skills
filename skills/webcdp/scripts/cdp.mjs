@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// brave-cdp — drive your own logged-in Brave / Chrome / Edge over the DevTools Protocol
+// webcdp — drive your own logged-in Brave / Chrome / Edge over the DevTools Protocol
 // with ONE connection, so the browser's "Allow remote debugging?" prompt appears once.
 // Zero dependencies. Node 22+ (built-in WebSocket and fetch).
 //
@@ -247,7 +247,7 @@ async function newPopup(cdp, openerId) {
     catch { r = await cdp.send('Target.createTarget', { url: 'about:blank', newWindow: true, background: true }); }
     temp = openerId = r.targetId;
   }
-  const mark = 'about:blank#brave-cdp-' + crypto.randomBytes(6).toString('hex');
+  const mark = 'about:blank#webcdp-' + crypto.randomBytes(6).toString('hex');
   const { sessionId } = await cdp.send('Target.attachToTarget', { targetId: openerId, flatten: true });
   try { await cdp.send('Runtime.evaluate', { expression: `void window.open(${JSON.stringify(mark)}, '_blank', 'popup,width=${HIDDEN_SIZE.width},height=${HIDDEN_SIZE.height}')`, userGesture: true }, sessionId); }
   finally { await cdp.send('Target.detachFromTarget', { sessionId }).catch(() => {}); }
@@ -270,7 +270,7 @@ async function setIdle(cdp, targetId) {
   try { await cdp.send('Page.navigate', { url: WORK }, sessionId); } finally { await cdp.send('Target.detachFromTarget', { sessionId }).catch(() => {}); }
 }
 async function openInWorkWindow(cdp) {
-  const mark = 'about:blank#brave-cdp-' + crypto.randomBytes(6).toString('hex');
+  const mark = 'about:blank#webcdp-' + crypto.randomBytes(6).toString('hex');
   const all = (await cdp.send('Target.getTargets')).targetInfos.filter(t => t.type === 'page');
   for (const t of all.filter(t => isWork(t.url))) {
     const { sessionId } = await cdp.send('Target.attachToTarget', { targetId: t.targetId, flatten: true });
@@ -283,7 +283,7 @@ async function openInWorkWindow(cdp) {
     }
   }
   // none idle: open another popup from any hidden one (may take focus once on Windows)
-  const opener = all.find(t => t.url.startsWith('about:blank#brave-cdp-') || isWork(t.url));
+  const opener = all.find(t => t.url.startsWith('about:blank#webcdp-') || isWork(t.url));
   const p = await newPopup(cdp, opener?.targetId);
   return { targetId: p.targetId, windowId: p.windowId };
 }

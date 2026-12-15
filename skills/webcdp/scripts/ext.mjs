@@ -1,4 +1,4 @@
-// Extension tools for brave-cdp: list, reload, read errors and watch an unpacked extension folder,
+// Extension tools for webcdp: list, reload, read errors and watch an unpacked extension folder,
 // all through the browser's own extensions page (chrome://extensions and its developerPrivate API),
 // on the same single DevTools connection as everything else.
 import fs from 'node:fs';

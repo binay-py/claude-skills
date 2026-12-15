@@ -62,7 +62,7 @@ try {
   const tools = (await rpc('tools/list', {})).result.tools.map(t => t.name);
   console.log(tools.length, 'tools:', tools.join(' '));
 
-  await check('open', 'browser_open', { url: site }, r => !r.err && /brave-cdp test page/.test(r.text));
+  await check('open', 'browser_open', { url: site }, r => !r.err && /webcdp test page/.test(r.text));
   await check('read lists elements', 'browser_read', {}, r => /button "Save"/.test(r.text) && /Shadow go/.test(r.text));
   await check('click by text reports new text', 'browser_click', { text: 'Save' }, r => /clicked button "Save"/.test(r.text) && /Saved!/.test(r.text));
   await check('exact text picks the right one', 'browser_click', { text: 'Save draft' }, r => /Draft kept/.test(r.text));

@@ -31,5 +31,5 @@ Only the latest release gets fixes. Update with `/plugin marketplace update bina
 - **site-qa, visual-diff, link-preview-check, pwa-check, readme-upgrade** request the URLs you give them.
 - **cf-pages-deploy, cf-backup** talk to Cloudflare through your own `wrangler` login.
 - **mcp-audit `--measure`** starts or connects to the MCP servers already in your config, to size their tool lists.
-- **brave-cdp** connects only to your own browser on `127.0.0.1`. The browser then opens whatever pages the task asks for.
+- **webcdp** connects only to your own browser on `127.0.0.1`. The browser then opens whatever pages the task asks for.
 - Every other skill works offline. No skill has telemetry.

@@ -157,7 +157,7 @@ Type: **Hook** runs automatically once enabled · **CLI** is a script Claude (or
 | Skill | Type | Description |
 |---|---|---|
 | [freelance-proposal](skills/freelance-proposal) | Guide, CLI | Writes proposals from a real portfolio and scores them for generic openers, missing proof and relevance. |
-| [brave-cdp](skills/brave-cdp) | CLI | Lets Claude control your own Brave, Chrome or Edge over one DevTools connection. |
+| [webCDP](skills/webcdp) (formerly brave-cdp) | CLI + MCP | Lets Claude control your own logged-in Brave, Chrome or Edge in background tabs, over one DevTools connection. |
 
 ## Examples
 
@@ -175,9 +175,9 @@ Type: **Hook** runs automatically once enabled · **CLI** is a script Claude (or
 </details>
 
 <details>
-<summary>brave-cdp: a complete browser task on one connection</summary>
+<summary>webCDP: a complete browser task on one connection</summary>
 <br>
-<img src="docs/demo.gif" width="760" alt="Terminal running a brave-cdp job next to the page screenshot it produced">
+<img src="docs/demo.gif" width="760" alt="Terminal running a webcdp job next to the page screenshot it produced">
 </details>
 
 ## Design principles

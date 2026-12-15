@@ -1,9 +1,9 @@
 ---
-name: brave-cdp
+name: webcdp
 description: "Drive the user's own logged-in Brave/Chrome/Edge over CDP (one connection, hidden tabs): click, type, upload, download, screenshot, mock network, cookies, PDF. Use for browser tasks that need real sessions, or to reload and debug an unpacked Chrome extension."
 ---
 
-# brave-cdp
+# webCDP
 
 `scripts/cdp.mjs` is a zero-dependency Node 22+ CDP client. Run it with `node <this-skill-dir>/scripts/cdp.mjs ...`.
 
@@ -44,10 +44,10 @@ node cdp.mjs relay                             # optional: keep one connection o
 - **Debugging:** `browser_logs` (console messages and network requests, with response bodies), `browser_viewport` (iPhone, Android, tablet emulation), `browser_record` (MP4 or GIF of the tab, needs ffmpeg), `browser_eval`, `browser_extension`
 - **Finding and reading cheaply:** `browser_find` takes a purpose ("search bar", "login button", "email field") and returns up to 20 numbered matches without a model call. `browser_read` `mode`: `elements` (no text), `text`, `article` (main content only). Same-origin iframes (LinkedIn's composer, many editors and checkouts) are searched, read, clicked and typed into like the main page.
 - **More mouse and zoom:** `browser_mouse` `triple` selects a paragraph; `browser_screenshot` `region` [x0,y0,x1,y1] enlarges a small area up to 3x for detail.
-- **Control (one tool, `browser_control`):** `block` URL patterns (or images/media/fonts), `mock` an API's response, `network` offline/slow3g/fast3g, `cookies` and `storage` get/set/clear for the current site, `emulate` dark mode, GPS location, time zone, locale, user agent, `pdf` save the page, `job` run a saved job script (default folder `~/.brave-cdp/jobs`, or `CDP_JOBS`) so a whole recorded task is one call.
+- **Control (one tool, `browser_control`):** `block` URL patterns (or images/media/fonts), `mock` an API's response, `network` offline/slow3g/fast3g, `cookies` and `storage` get/set/clear for the current site, `emulate` dark mode, GPS location, time zone, locale, user agent, `pdf` save the page, `job` run a saved job script (default folder `~/.webcdp/jobs`, or `CDP_JOBS`) so a whole recorded task is one call.
 - **Tokens:** screenshots default to 800 px wide (~600 tokens); prefer `browser_read` (text) and the "what changed" summaries that actions return over screenshots.
 ```
-claude mcp add --scope user brave-cdp -e CDP_BROWSER=brave -- node /path/to/skills/brave-cdp/scripts/mcp.mjs
+claude mcp add --scope user webcdp -e CDP_BROWSER=brave -- node /path/to/skills/webcdp/scripts/mcp.mjs
 ```
 - It connects to the browser on the first tool call, not at start-up, and reuses a running relay, so it's one Allow per browser session.
 - `browser_read` returns the page text plus numbered elements (`[12] button "Save"`, shadow DOM included). That costs a few hundred tokens where a screenshot costs well over a thousand, so screenshots are for layout questions only.

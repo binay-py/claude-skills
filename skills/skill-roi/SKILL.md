@@ -10,7 +10,7 @@ description: "Say whether each installed skill is worth its tokens, from local s
 ```
 node scripts/skill-roi.mjs                         # last 30 days -> skill-roi.md in the current folder
 node scripts/skill-roi.mjs --days 7
-node scripts/skill-roi.mjs --skill brave-cdp       # one skill
+node scripts/skill-roi.mjs --skill webcdp       # one skill
 node scripts/skill-roi.mjs --project myapp         # log folders containing "myapp"
 node scripts/skill-roi.mjs --out ~/roi.md --json ~/roi.json
 node scripts/skill-roi.mjs --sentiment "didn;t work man"   # how a message is read (neg / pos / neutral)

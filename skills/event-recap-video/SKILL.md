@@ -18,7 +18,7 @@ Title, label and reel lines with Nepali/Hindi (alone or mixed with English) are 
 
 ## 1. Get media
 - Put each export/zip in its own folder under `raw/`. Never modify originals.
-- Google Photos has no API for an existing library: drive the user's own logged-in browser over CDP (see the `brave-cdp` skill in this repo). Grid items are `a[href*="/photo/"]`; day headers are `[role=checkbox][aria-label^="Select all photos from"]`.
+- Google Photos has no API for an existing library: drive the user's own logged-in browser over CDP (see the `webcdp` skill in this repo). Grid items are `a[href*="/photo/"]`; day headers are `[role=checkbox][aria-label^="Select all photos from"]`.
 - Select day headers with REAL mouse events (`Input.dispatchMouseEvent`), verify the `"N selected"` text, press Shift+D. The tab must be in front (`Page.bringToFront`) or the grid stays grey.
 - Google clears the selection after a download and header `aria-checked` can go stale; reload before reselecting.
 - `Browser.setDownloadBehavior` with `allowAndName` saves the zip under its GUID with no extension; watch `Browser.downloadProgress` for `completed`.

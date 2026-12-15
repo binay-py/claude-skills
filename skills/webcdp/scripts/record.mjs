@@ -163,7 +163,7 @@ async function clickText(p, tag, text) {
 }
 ` : '';
   const g = guarded > 0;
-  return `${g ? GUARD_HEAD : ''}// Recorded with brave-cdp record on ${recordedAt.slice(0, 16).replace('T', ' ')}. Edit freely.
+  return `${g ? GUARD_HEAD : ''}// Recorded with webcdp record on ${recordedAt.slice(0, 16).replace('T', ' ')}. Edit freely.
 // Run: node cdp.mjs run ${'<this file>'}${env.length ? `\n// Needs: ${env.join(', ')} (secrets typed while recording are not saved)` : ''}
 ${g ? GUARD_DOC + '\n' : ''}export default async function ({ page, log, args = [] }) {
 ${g ? GUARD_START : ''}  const p = await page({ url: ${J(startUrl)} }); // add visible: true to watch it

@@ -10,7 +10,7 @@ Read 198 log(s), 1145 of your messages, 77 skill load(s). Nothing left this mach
 
 | Verdict | Skill | Runs | Tokens/load | Total cost | Scripts run | Complaints next | Thanks next | Tool errors |
 |---|---|---|---|---|---|---|---|---|
-| WASTING TOKENS | binay-skills:brave-cdp | 9 | 1.6k | 236.2k | 9/9 | 2/8 | 0/8 | 22/357 |
+| WASTING TOKENS | binay-skills:webcdp | 9 | 1.6k | 236.2k | 9/9 | 2/8 | 0/8 | 22/357 |
 | UNUSED | code-review | 0 | - | 3.9k | - | - | - | - |
 | UNUSED | anthropic-skills:chrome-browser | 0 | - | 2.2k | - | - | - | - |
 | UNUSED | cloudflare-email-service | 0 | - | 1.5k | - | - | - | - |
@@ -181,7 +181,7 @@ Read 198 log(s), 1145 of your messages, 77 skill load(s). Nothing left this mach
 | WORTH IT | lean | 4 | 680 | 15.2k | - | 0/2 | 0/2 | 4/80 |
 | SUGGESTED ONLY | binay-skills:visual-diff | 0 | - | 0 | - | - | - | - |
 
-## binay-skills:brave-cdp: WASTING TOKENS
+## binay-skills:webcdp: WASTING TOKENS
 
 9 run(s) in 9 session(s). ~1.6k tokens per load, ~2.2M tokens carried in context afterwards, ~9.2k tokens of description across 71 sessions.
 

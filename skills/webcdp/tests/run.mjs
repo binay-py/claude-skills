@@ -1,4 +1,4 @@
-// Offline tests for brave-cdp's extension helpers (no browser needed).
+// Offline tests for webcdp's extension helpers (no browser needed).
 import assert from 'node:assert/strict';
 import os from 'node:os';
 import path from 'node:path';

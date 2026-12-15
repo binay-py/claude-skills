@@ -1,7 +1,7 @@
 #!/usr/bin/env node
-// brave-cdp as an MCP server (stdio, zero dependencies). Gives Claude browser tools that work in the
+// webcdp as an MCP server (stdio, zero dependencies). Gives Claude browser tools that work in the
 // user's own logged-in Brave/Chrome/Edge over ONE DevTools connection, in the hidden background window
-// by default. Register:  claude mcp add brave-cdp -- node /path/to/skills/brave-cdp/scripts/mcp.mjs
+// by default. Register:  claude mcp add webcdp -- node /path/to/skills/webcdp/scripts/mcp.mjs
 // The browser connection is opened on the first tool call, not at start-up, so starting Claude Code
 // never pops the browser's "Allow remote debugging?" prompt. A running relay (cdp.mjs relay) is reused.
 import { spawnSync } from 'node:child_process';
@@ -19,7 +19,7 @@ let current = null;          // short id used when a tool call gives no tab
 let acted = false;           // set once a tool has touched the page, so a failed action is never retried
 const sid = targetId => targetId.slice(0, 6).toLowerCase();
 const sleep = ms => new Promise(r => setTimeout(r, ms));
-const log = (...a) => process.stderr.write('[brave-cdp] ' + a.join(' ') + '\n');
+const log = (...a) => process.stderr.write('[webcdp] ' + a.join(' ') + '\n');
 
 async function browser() {
   if (cdp && !cdp.closed) return cdp;
@@ -478,8 +478,8 @@ async function describe(p) {
   return `tab ${sid(p.targetId)}: ${await p.eval('document.title').catch(() => '')}\n${await p.eval('location.href').catch(() => '')}`;
 }
 // Saved job scripts (node cdp.mjs record ... --out <file>): run one in a child process through the same
-// relay/browser, so a whole multi-step task costs one tool call. Default folder ~/.brave-cdp/jobs (CDP_JOBS).
-const JOBS = process.env.CDP_JOBS || path.join(os.homedir(), '.brave-cdp', 'jobs');
+// relay/browser, so a whole multi-step task costs one tool call. Default folder ~/.webcdp/jobs (CDP_JOBS).
+const JOBS = process.env.CDP_JOBS || path.join(os.homedir(), '.webcdp', 'jobs');
 async function runJob(a, op) {
   if (op === 'list' || !a.file) {
     const l = fs.existsSync(JOBS) ? fs.readdirSync(JOBS).filter(f => f.endsWith('.mjs')) : [];
@@ -904,13 +904,13 @@ ${js}
     },
   },
   browser_record: {
-    description: 'Record the tab as a video: start, do the steps, stop. Saves an .mp4 or .gif (by `file` extension; default ~/Videos/brave-cdp/<time>.mp4). Needs ffmpeg for the file; without it the frames are kept as JPEGs.',
+    description: 'Record the tab as a video: start, do the steps, stop. Saves an .mp4 or .gif (by `file` extension; default ~/Videos/webcdp/<time>.mp4). Needs ffmpeg for the file; without it the frames are kept as JPEGs.',
     schema: { action: { type: 'string', enum: ['start', 'stop'] }, file: { type: 'string' }, width: { type: 'number', description: 'max width, default 1280' }, tab: { type: 'string' } }, required: ['action'],
     async run(a) {
       const p = await getPage(a.tab), s = p.state;
       if (a.action === 'start') {
         if (s.rec) return 'already recording';
-        const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'brave-cdp-rec-'));
+        const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'webcdp-rec-'));
         s.rec = { dir, frames: [], started: Date.now(), file: a.file };
         const w = Math.max(320, Math.min(+a.width || 1280, 1920));
         await p.send('Page.startScreencast', { format: 'jpeg', quality: 85, maxWidth: w, maxHeight: Math.round(w * 1.5), everyNthFrame: 1 });
@@ -920,7 +920,7 @@ ${js}
       await p.send('Page.stopScreencast').catch(() => {});
       await sleep(300); s.rec = null;
       if (!r.frames.length) return 'no frames were captured (nothing changed on screen?)';
-      const out = path.resolve(r.file || a.file || path.join(os.homedir(), 'Videos', 'brave-cdp', `rec-${new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19)}.mp4`));
+      const out = path.resolve(r.file || a.file || path.join(os.homedir(), 'Videos', 'webcdp', `rec-${new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19)}.mp4`));
       fs.mkdirSync(path.dirname(out), { recursive: true });
       // frames only arrive when the screen changes: give each one its real on-screen time
       const lines = [];
@@ -971,7 +971,7 @@ ${js}
     async run({ steps, continue_on_error }) {
       const out = [];
       for (const [i, s] of (steps || []).entries()) {
-        const name = String(s.tool || '').replace(/^mcp__brave-cdp__/, ''), t = TOOLS[name];
+        const name = String(s.tool || '').replace(/^mcp__webcdp__/, ''), t = TOOLS[name];
         if (!t || name === 'browser_batch') { out.push(`${i + 1}. ${name}: unknown tool`); if (!continue_on_error) break; continue; }
         try {
           const r = await runTool(name, t, s.args || {});
@@ -1141,8 +1141,8 @@ async function handle(m) {
   if (m.method === 'initialize') return reply(m.id, {
     protocolVersion: m.params?.protocolVersion || '2025-06-18',
     capabilities: { tools: {} },
-    serverInfo: { name: 'brave-cdp', version: VERSION },
-    instructions: "Tools for the user's own logged-in browser. Pages open hidden in an off-screen window, so the user can keep working. Prefer browser_read (text + numbered elements) over screenshots; target elements by their visible text when you can. Click, type, select and upload report what changed, so a browser_read after each step is rarely needed. Ask before sending messages, posting, buying, deleting, or submitting forms.",
+    serverInfo: { name: 'webcdp', version: VERSION },
+    instructions: "Tools for the user's own logged-in browser. Pages open hidden (a background tab, or an off-screen window where the OS allows it), so the user can keep working. Prefer browser_read (text + numbered elements) over screenshots; target elements by their visible text when you can. Click, type, select and upload report what changed, so a browser_read after each step is rarely needed. Ask before sending messages, posting, buying, deleting, or submitting forms.",
   });
   if (m.method === 'ping') return reply(m.id, {});
   if (m.method === 'tools/list') return reply(m.id, {
