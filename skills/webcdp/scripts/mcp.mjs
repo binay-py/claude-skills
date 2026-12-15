@@ -489,8 +489,9 @@ async function runJob(a, op) {
   if (!f) throw new Error(`no job "${a.file}" (looked in ${JOBS})`);
   acted = true;
   const { spawn } = await import('node:child_process');
+  const cdpScript = path.join(path.dirname((await import('node:url')).fileURLToPath(import.meta.url)), 'cdp.mjs'); // fileURLToPath: right on Windows too
   return new Promise(res => {
-    const ch = spawn(process.execPath, [path.join(path.dirname(new URL(import.meta.url).pathname), 'cdp.mjs'), 'run', f, ...(a.args || [])], { env: process.env });
+    const ch = spawn(process.execPath, [cdpScript, 'run', f, ...(a.args || [])], { env: process.env });
     let out = ''; ch.stdout.on('data', d => out += d); ch.stderr.on('data', d => out += d);
     const t = setTimeout(() => ch.kill(), 10 * 60000);
     ch.on('close', code => { clearTimeout(t); out = out.trim(); res(`job ${path.basename(f)} ${code === 0 ? 'finished' : 'FAILED (exit ' + code + ')'}\n` + (out.length > 4000 ? '…' + out.slice(-4000) : out)); });
