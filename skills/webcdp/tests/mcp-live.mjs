@@ -88,6 +88,8 @@ try {
   await check('type by label', 'browser_type', { field: 'Email', text: 'me@example.com' }, r => /typed into input:text "Email"/.test(r.text));
   await check('clear and retype', 'browser_type', { field: 'Email', text: 'new@example.com', clear: true }, r => !r.err);
   await check('typed value is right', 'browser_eval', { js: 'document.getElementById("email").value' }, r => r.text === 'new@example.com');
+  await check('type into an editor whose click keeps the old focus', 'browser_type', { selector: '#sticky', text: 'sticky text' }, r => !r.err);
+  await check('text went to the editor, not the old field', 'browser_eval', { js: 'document.getElementById("stickyed").innerText.trim() + "|" + document.getElementById("email").value' }, r => r.text === 'sticky text|new@example.com');
   await check('React-style input gets the value', 'browser_type', { field: 'Nickname', text: 'binay' }, r => /set directly/.test(r.text) && /nickname=binay/.test(r.text));
   await check('native select', 'browser_select', { field: 'Country', option: 'Nepal' }, r => /chose "Nepal"/.test(r.text));
   await check('select value is right', 'browser_eval', { js: 'document.getElementById("country").value' }, r => r.text === 'np');
