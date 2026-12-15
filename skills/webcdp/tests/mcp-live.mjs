@@ -137,7 +137,10 @@ try {
   await check('emulate iPhone', 'browser_viewport', { device: 'iphone' }, r => /390x844 at 3x pixels, touch/.test(r.text));
   await check('iPhone user agent', 'browser_eval', { js: 'navigator.userAgent' }, r => /iPhone/.test(r.text));
   await check('reset viewport', 'browser_viewport', { device: 'reset' }, r => !/390x/.test(r.text) && /viewport now/.test(r.text));
-  for (const ext of ['gif', 'mp4']) {
+  // without ffmpeg (GitHub's macOS runners) the frames are kept as JPEGs instead of a file: skip these two
+  const hasFfmpeg = (await import('node:child_process')).spawnSync('ffmpeg', ['-version']).status === 0;
+  if (!hasFfmpeg) console.log('skip record gif/mp4: ffmpeg not installed');
+  for (const ext of hasFfmpeg ? ['gif', 'mp4'] : []) {
     await call('browser_record', { action: 'start' });
     await call('browser_click', { text: 'Save draft' }); await call('browser_mouse', { action: 'drag', selector: '#knob', by_x: 120 }); await sleep(500);
     await check('record ' + ext, 'browser_record', { action: 'stop', file: path.join(profile, 'rec.' + ext) }, r => new RegExp('saved .*rec\\.' + ext).test(r.text) && fs.statSync(path.join(profile, 'rec.' + ext)).size > 1000);
