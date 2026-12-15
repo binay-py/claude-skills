@@ -3,6 +3,8 @@ name: webcdp
 description: "Drive the user's own logged-in Brave/Chrome/Edge over CDP (one connection, hidden tabs): click, type, upload, download, screenshot, mock network, cookies, PDF. Use for browser tasks that need real sessions, or to reload and debug an unpacked Chrome extension."
 ---
 
+> Standalone repo and npm package: [binay-py/webcdp](https://github.com/binay-py/webcdp) (`claude mcp add webcdp -- npx -y webcdp`). This copy stays in sync.
+
 # webCDP
 
 `scripts/cdp.mjs` is a zero-dependency Node 22+ CDP client. Run it with `node <this-skill-dir>/scripts/cdp.mjs ...`.

@@ -479,7 +479,7 @@ async function describe(p) {
 }
 // Saved job scripts (node cdp.mjs record ... --out <file>): run one in a child process through the same
 // relay/browser, so a whole multi-step task costs one tool call. Default folder ~/.webcdp/jobs (CDP_JOBS).
-const JOBS = process.env.CDP_JOBS || path.join(os.homedir(), '.webcdp', 'jobs');
+const JOBS = process.env.CDP_JOBS || [path.join(os.homedir(), '.webcdp', 'jobs'), path.join(os.homedir(), '.brave-cdp', 'jobs')].find(d => fs.existsSync(d)) || path.join(os.homedir(), '.webcdp', 'jobs'); // the old name still works
 async function runJob(a, op) {
   if (op === 'list' || !a.file) {
     const l = fs.existsSync(JOBS) ? fs.readdirSync(JOBS).filter(f => f.endsWith('.mjs')) : [];

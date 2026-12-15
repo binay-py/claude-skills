@@ -11,6 +11,8 @@ A collection of 29 skills for [Claude Code](https://claude.com/claude-code). Som
 
 <sub>Real output from two of the hooks: a stray-space `rm -rf` and a hallucinated npm package, both blocked.</sub>
 
+> **webCDP**, the browser tool in this collection, now has its own home: [binay-py/webcdp](https://github.com/binay-py/webcdp). Let Claude use your real, logged-in Brave, Chrome or Edge in background tabs.
+
 ## Contents
 
 - [Installation](#installation)
@@ -157,7 +159,7 @@ Type: **Hook** runs automatically once enabled · **CLI** is a script Claude (or
 | Skill | Type | Description |
 |---|---|---|
 | [freelance-proposal](skills/freelance-proposal) | Guide, CLI | Writes proposals from a real portfolio and scores them for generic openers, missing proof and relevance. |
-| [webCDP](skills/webcdp) (formerly brave-cdp) | CLI + MCP | Lets Claude control your own logged-in Brave, Chrome or Edge in background tabs, over one DevTools connection. |
+| [webCDP](https://github.com/binay-py/webcdp) (formerly brave-cdp; [copy here](skills/webcdp)) | CLI + MCP | Lets Claude control your own logged-in Brave, Chrome or Edge in background tabs, over one DevTools connection. |
 
 ## Examples
 
