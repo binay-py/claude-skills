@@ -20,6 +20,8 @@ if (!exe) { console.log('skip: no Chrome/Edge found (set CHROME_PATH)'); process
 const server = http.createServer((req, res) => {
   if (req.url === '/' || req.url.startsWith('/?')) { res.writeHead(200, { 'content-type': 'text/html' }); return res.end(fs.readFileSync(path.join(here, 'fixture.html'))); }
   if (req.url === '/report.csv') { res.writeHead(200, { 'content-type': 'text/csv', 'content-disposition': 'attachment; filename="report.csv"' }); return res.end('a,b\n1,2\n'); }
+  if (req.url.startsWith('/api/slow')) return void setTimeout(() => { res.writeHead(200, { 'content-type': 'application/json' }); res.end('{"data":{"offers":[{"amount":1},{"amount":12999}]},"access_token":"BODYSECRET"}'); }, 1100);
+  if (req.url === '/api/fail') { res.writeHead(500); return res.end('broken'); }
   if (req.url === '/api/ok') { res.writeHead(200, { 'content-type': 'application/json' }); return res.end('{"ok":true}'); }
   res.writeHead(404); res.end('nope');
 });
@@ -175,7 +177,34 @@ try {
   await check('job list', 'browser_control', { action: 'job', op: 'list' }, r => /hello\.mjs/.test(r.text));
   await check('job run', 'browser_control', { action: 'job', file: 'hello' }, r => /finished/.test(r.text) && /hello job, tabs: \d+/.test(r.text));
 
+  await call('browser_eval', { js: `document.body.insertAdjacentHTML('afterbegin', '<button id=slow>Save slowly</button><button id=bad>Save badly</button><p id=res></p>'); window.saveSlowly = async () => { const r = await fetch('/api/slow?item=5', { method: 'POST', headers: { 'content-type': 'application/json', authorization: 'Bearer HEADSECRET' }, body: JSON.stringify({ name: 'momo', password: 'PAYSECRET' }) }); const j = await r.json(); res.textContent = 'Slow result Rs. ' + j.data.offers[1].amount.toLocaleString('en-US'); }; slow.onclick = () => saveSlowly(); bad.onclick = async () => { await fetch('/api/fail'); throw new Error('boom after saving'); }; 1` });
+  await check('click waits for the answer of a slow request', 'browser_click', { text: 'Save slowly' }, r => /Slow result Rs\. 12,999/.test(r.text) && !/request failed/.test(r.text));
+  await check('click reports the failed request and page error', 'browser_click', { text: 'Save badly' }, r => /request failed: #\d+ GET 500 .*api\/fail/.test(r.text) && /page error: Uncaught Error: boom/.test(r.text));
+  const src = await check('find where a value came from', 'browser_logs', { kind: 'network', find: 'Rs. 12,999' }, r => /#\d+ POST .*api\/slow/.test(r.text) && /data\.offers\[1\]\.amount = 12999/.test(r.text));
+  await check('request details, secrets hidden', 'browser_logs', { kind: 'network', request: +/#(\d+) POST/.exec(src.text)?.[1] }, r => /"name": "momo"/.test(r.text) && /saveSlowly/.test(r.text) && /amount: 1/.test(r.text) && !/HEADSECRET|PAYSECRET|BODYSECRET/.test(r.text));
+  await check('missing element on a quiet page fails soon', 'browser_click', { text: 'Nothing like this' }, r => r.err && /Nothing visible/.test(r.text));
+  if (!existing) { // installs an extension, so never in the user's own browser
+    const home = fs.realpathSync.native(profile), good = path.join(home, 'my ext'), broken = path.join(home, 'broken ext');
+    for (const d of [good, broken]) fs.mkdirSync(d);
+    const manifest = JSON.stringify({ manifest_version: 3, name: 'Load test', version: '1.0' });
+    fs.writeFileSync(path.join(good, 'manifest.json'), manifest); fs.writeFileSync(path.join(broken, 'manifest.json'), '{ "name": }');
+    await check('extension load', 'browser_extension', { action: 'load', ext: good, open: site + '?opened' }, r => !r.err && /turned developer mode on\ninstalled Load test 1\.0/.test(r.text) && /no errors/.test(r.text));
+    await check('extension load opens the page', 'browser_tabs', {}, r => /\?opened/.test(r.text));
+    await check('extension load again reloads', 'browser_extension', { action: 'load', ext: good }, r => /^reloaded Load test/.test(r.text));
+    await check('extension load, broken manifest', 'browser_extension', { action: 'load', ext: broken }, r => /broken ext did not load: Manifest is not valid JSON/.test(r.text));
+    await check('extension load, no manifest', 'browser_extension', { action: 'load', ext: path.join(profile, 'jobs') }, r => r.err && /no manifest\.json/.test(r.text));
+    await check('extension load leaves no placeholder', 'browser_extension', { action: 'list' }, r => r.text.includes(good) && !/placeholder|broken/i.test(r.text) && fs.readFileSync(path.join(good, 'manifest.json'), 'utf8') === manifest);
+  }
   await check('close', 'browser_close', {}, r => r.text === 'closed');
+  if (!existing) { // the installed extension must still be there after the browser restarts
+    const off = new Promise(r => br.once('exit', r)), w = new WebSocket(ws); await new Promise(r => { w.onopen = r; }); w.send('{"id":1,"method":"Browser.close"}'); await off;
+    const again = spawn(exe, ['--headless=new', `--remote-debugging-port=${port}`, `--user-data-dir=${profile}`, '--no-first-run', '--no-default-browser-check', 'about:blank'], { stdio: 'ignore' });
+    let url; for (let i = 0; i < 80 && !url; i++) { try { url = (await (await fetch(`http://127.0.0.1:${port}/json/version`)).json()).webSocketDebuggerUrl; } catch { await sleep(250); } }
+    const out = await new Promise(r => { const c = spawn(process.execPath, [path.join(here, '../scripts/cdp.mjs'), 'ext', 'list'], { env: { ...process.env, CDP_URL: url, CDP_RELAY_PORT: '9399' } }); let t = ''; c.stdout.on('data', d => { t += d; }); c.stderr.on('data', d => { t += d; }); c.on('exit', () => r(t)); });
+    const ok = /on\s+unpacked\s+Load test/.test(out) && out.includes('my ext') && !/placeholder/.test(out); ok ? pass++ : failed++;
+    console.log(`${ok ? 'ok  ' : 'FAIL'} extension survives a browser restart${ok ? '' : '\n' + out}`);
+    const gone = new Promise(r => again.once('exit', r)); again.kill(); await gone;
+  }
 } finally {
   mcp.stdin.end(); await sleep(300); mcp.kill();
   if (!existing) try { const b = await fetch(`http://127.0.0.1:${port}/json/version`); if (b.ok) { const w = new WebSocket((await b.json()).webSocketDebuggerUrl); await new Promise(r => { w.onopen = r; w.onerror = r; }); w.send(JSON.stringify({ id: 1, method: 'Browser.close' })); await sleep(1500); } } catch {}
