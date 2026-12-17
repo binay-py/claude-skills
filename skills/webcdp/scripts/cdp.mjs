@@ -411,7 +411,7 @@ export async function downloadsTo(cdp, dir) {
 // ---------- extensions ----------
 async function extCli(cdp, [sub, q, ...flags]) {
   const has = f => flags.includes(f);
-  if (!['list', 'reload', 'errors', 'watch'].includes(sub) || (sub !== 'list' && !q)) { console.log(USAGE); process.exitCode = 1; return; }
+  if (!['list', 'load', 'reload', 'errors', 'watch'].includes(sub) || (sub !== 'list' && !q)) { console.log(USAGE); process.exitCode = 1; return; }
   const api = await extensions(cdp, o => page(cdp, o));
   try {
     if (sub === 'list') {
@@ -426,6 +426,15 @@ async function extCli(cdp, [sub, q, ...flags]) {
       const e = await api.find(q), info = await api.info(e.id);
       console.log(formatErrors(info) || `no errors for ${e.name}`);
       if (has('--clear')) { await api.clearErrors(e.id); console.log('cleared'); }
+    }
+    if (sub === 'load') {
+      const i = flags.indexOf('--open'), url = i >= 0 ? flags[i + 1] : undefined;
+      if (i >= 0 && !url) throw new Error('--open needs a URL');
+      const r = await api.load(q);
+      if (!r.loadError && has('--tabs')) r.tabs = await api.reloadTabs(r.ext);
+      printReload(r);
+      if (!r.ok) process.exitCode = 2;
+      if (!r.loadError && url) { await cdp.send('Target.createTarget', { url }); console.log('opened ' + url); }
     }
     if (sub === 'reload') {
       const r = await api.reload(q, { reloadTabs: has('--tabs') });
@@ -532,6 +541,7 @@ async function relay() {
 const USAGE = `usage: node cdp.mjs tabs | eval "<js>" [--match <url-part>] | run job.mjs [args...] | cleanup [--all] | relay
        node cdp.mjs record [url] [--match <url-part>] [--out job.mjs]   click through a task, get a job script
        node cdp.mjs ext list
+       node cdp.mjs ext load <folder> [--tabs] [--open <url>]   install an unpacked extension for good, no clicks (turns developer mode on)
        node cdp.mjs ext reload <id | folder | name> [--tabs]   reload and print new errors (--tabs: also reload the pages its content scripts run on)
        node cdp.mjs ext errors <id | folder | name> [--clear]
        node cdp.mjs ext watch  <id | folder | name> [--tabs]   reload on every file change in the folder`;

@@ -4,6 +4,7 @@
 // by default. Register:  claude mcp add webcdp -- node /path/to/skills/webcdp/scripts/mcp.mjs
 // The browser connection is opened on the first tool call, not at start-up, so starting Claude Code
 // never pops the browser's "Allow remote debugging?" prompt. A running relay (cdp.mjs relay) is reused.
+import { details, findText, findValue, payloadText, safeUrl } from './net.mjs';
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -11,7 +12,7 @@ import path from 'node:path';
 import { connect, page, tabs, waitEvent } from './cdp.mjs';
 import { extensions, formatErrors } from './ext.mjs';
 
-const VERSION = '1.3.2';
+const VERSION = '1.4.0';
 let cdp = null;
 const pages = new Map();     // short id -> page object (tabs this server opened or attached to)
 const owned = new Set();     // short ids of tabs this server opened (closed, not just detached, by browser_close)
@@ -66,11 +67,17 @@ function listen(c) {
         push(s.console, { level: e.level === 'warning' ? 'warn' : e.level, text: e.text, where: e.url ? e.url.slice(0, 120) : e.source, t: Date.now() }, 500); break;
       }
       case 'Network.requestWillBeSent': {
-        const r = { id: P.requestId, method: P.request.method, url: P.request.url, type: (P.type || '').toLowerCase(), t: Date.now() };
+        const from = []; for (let k = P.initiator?.stack; k && from.length < 5; k = k.parent) for (const f of k.callFrames) if (from.length < 5) from.push(`${f.functionName || '(anonymous)'} ${f.url}:${f.lineNumber + 1}`);
+        const r = { n: s.seq = (s.seq || 0) + 1, id: P.requestId, method: P.request.method, url: P.request.url, type: (P.type || '').toLowerCase(), t: Date.now(), ts: P.timestamp, headers: P.request.headers, payload: P.request.postData?.slice(0, 65536), from };
         s.net.set(P.requestId, r); if (s.net.size > 1000) s.net.delete(s.net.keys().next().value); break;
       }
-      case 'Network.responseReceived': { const r = s.net.get(P.requestId); if (r) { r.status = P.response.status; r.mime = P.response.mimeType; } break; }
-      case 'Network.loadingFinished': { const r = s.net.get(P.requestId); if (r) { r.size = P.encodedDataLength; r.done = true; } break; }
+      case 'Network.responseReceived': { const r = s.net.get(P.requestId); if (r) { r.status = P.response.status; r.mime = P.response.mimeType; r.resHeaders = P.response.headers; } break; }
+      case 'Network.loadingFinished': { const r = s.net.get(P.requestId); if (r) { r.size = P.encodedDataLength; r.done = true; r.ms = Math.round((P.timestamp - r.ts) * 1000); } break; }
+      case 'Network.webSocketCreated': s.net.set(P.requestId, { n: s.seq = (s.seq || 0) + 1, id: P.requestId, method: 'WS', url: P.url, type: 'websocket', t: Date.now(), frames: [] }); break;
+      case 'Network.webSocketFrameSent': case 'Network.webSocketFrameReceived': {
+        const r = s.net.get(P.requestId); if (r?.frames) push(r.frames, { out: m.method.endsWith('Sent'), data: P.response.opcode === 1 ? P.response.payloadData.slice(0, 20000) : '[binary]' }, 200); break;
+      }
+      case 'Network.webSocketClosed': { const r = s.net.get(P.requestId); if (r) r.done = true; break; }
       case 'Network.loadingFailed': { const r = s.net.get(P.requestId); if (r) { r.failed = P.canceled ? 'canceled' : P.errorText; r.done = true; } break; }
       case 'Fetch.requestPaused': { // browser_control mock: answer matching requests, let the rest through
         const mk = (s.mocks || []).find(x => x.re.test(P.request.url));
@@ -99,7 +106,7 @@ async function capture(p) {
   p.state = { console: [], net: new Map(), dialog: null, rec: null, since: Date.now() };
   bySession.set(p.sessionId, p.state);
   listen(await browser());
-  await Promise.all(['Runtime.enable', 'Log.enable', 'Network.enable', 'Page.enable'].map(m => p.send(m).catch(() => {})));
+  await Promise.all(['Runtime.enable', 'Log.enable', 'Network.enable', 'Page.enable'].map(m => p.send(m, m === 'Network.enable' ? { maxPostDataSize: 65536 } : undefined).catch(() => {})));
 }
 // A JS alert/confirm/prompt pauses the page: every command sent to it would hang. So actions race the
 // dialog: when one opens, the tool returns at once and says so.
@@ -409,24 +416,34 @@ async function notFound(p, spec, r) {
 }
 // find the element, retrying while the page is still rendering or an overlay is animating away
 async function locate(p, spec, { timeout = 4000, allowCovered = false } = {}) {
-  const end = Date.now() + (spec.ref != null ? Math.min(timeout, 800) : timeout); let r; // refs never come back
+  const t0 = Date.now(), end = t0 + (spec.ref != null ? Math.min(timeout, 800) : timeout); let r, seen, moved = t0; // refs never come back
   for (;;) {
     try { r = await p.eval(inPage(`window.__cdp.target(${JSON.stringify(spec)}, true)`)); }
     catch (e) { if (/bad CSS selector/.test(e.message)) throw new Error(e.message.replace(/^page eval: (Error: )?/, '')); r = null; }
     if (r && r.x != null && (!r.covered || allowCovered)) return r;
-    if (Date.now() > end) break;
-    await sleep(250);
+    const now = Date.now(); if (now > end) break;
+    // still loading, fetching or changing: keep waiting. A page where nothing has happened for 1.5 s won't grow the element.
+    const size = await p.eval('document.readyState + document.getElementsByTagName("*").length').catch(() => now);
+    if (size !== seen || !String(size).startsWith('complete') || fetching(p, 0)) { seen = size; moved = now; }
+    if (now - t0 > 2000 && now - moved > 1500) break; // not there, or covered by something that stays
+    await sleep(100);
   }
   throw new Error(await notFound(p, spec, r));
 }
-// wait until the page has loaded and its DOM has stopped changing (max `max` ms)
-async function settle(p, max = 6000) {
-  const end = Date.now() + max;
+// requests for data started since `since` that have no answer yet (analytics don't count)
+const NOISE = /google-analytics|googletagmanager|doubleclick|googlesyndication|facebook\.com\/tr|hotjar|clarity\.ms|segment\.io|sentry|mixpanel|amplitude|datadoghq|newrelic|nr-data|\/(collect|beacon|telemetry|metrics)\b/i;
+const fetching = (p, since) => [...(p.state?.net.values() || [])].some(r => r.t >= since && Date.now() - r.t < 8000 && !r.done && /^(xhr|fetch)$/.test(r.type) && !NOISE.test(r.url));
+// wait until the page has loaded, the data it asked for has arrived (max `net` ms) and its DOM has stopped changing (max `max` ms)
+async function settle(p, max = 6000, { since = Date.now(), net = 3000 } = {}) {
+  const t0 = Date.now(), end = t0 + max;
   await sleep(120);
   while (Date.now() < end) {
     try {
       if (await p.eval('document.readyState') === 'loading') { await sleep(200); continue; }
-      await p.eval(inPage(`window.__cdp.quiet(350, ${Math.max(300, end - Date.now())})`));
+      let waited = false;
+      while (!p.state?.dialog && Date.now() - t0 < Math.min(net, max) && fetching(p, since)) { waited = true; await sleep(50); }
+      await p.eval(inPage(`window.__cdp.quiet(${waited ? 350 : 250}, ${Math.max(300, end - Date.now())})`));
+      if (Date.now() - t0 < Math.min(net, max) && fetching(p, since)) continue; // the answer led to another request
       return;
     } catch { await sleep(200); } // navigating: the old document is gone, try again on the new one
   }
@@ -452,13 +469,20 @@ function changes(before, after) {
   }
   return out.length ? out.join('\n') : 'no visible change';
 }
+// what went wrong because of an action, so nobody has to go and ask for the logs
+function trouble(p, since) {
+  const s = p.state; if (!s) return '';
+  const bad = [...s.net.values()].filter(r => r.t >= since && /^(xhr|fetch|document)$/.test(r.type) && !NOISE.test(r.url) && (r.status >= 400 || (r.failed && r.failed !== 'canceled')));
+  const err = s.console.filter(e => e.t >= since && e.text.startsWith('Uncaught'));
+  return [...bad.slice(-3).map(r => `\nrequest failed: #${r.n} ${r.method} ${r.failed || r.status} ${safeUrl(r.url).slice(0, 140)}`), ...err.slice(-2).map(e => `\npage error: ${e.text.slice(0, 200)}${e.where ? ` (${e.where})` : ''}`)].join('');
+}
 // run an action, wait for the page to settle, and report what changed (plus the controls of a new dialog)
 async function act(p, fn) {
-  const before = await snap(p);
+  const before = await snap(p), since = Date.now();
   acted = true;
   const result = await guarded(p, fn());
   if (result === 'DIALOG') return `The action opened a dialog. ${dialogNote(p)}`;
-  if (await guarded(p, settle(p)) === 'DIALOG') return `${result}\n${dialogNote(p)}`;
+  if (await guarded(p, settle(p, 6000, { since })) === 'DIALOG') return `${result}\n${dialogNote(p)}`;
   const after = await guarded(p, snap(p));
   if (after === 'DIALOG') return `${result}\n${dialogNote(p)}`;
   let report = changes(before, after);
@@ -466,7 +490,7 @@ async function act(p, fn) {
     const d = await p.eval(READ(0, null, false, true)).catch(() => null);
     if (d?.items?.length) report += `\nin the dialog (refs renumbered):\n${d.items.join('\n')}${d.skipped ? `\n(${d.skipped} more)` : ''}`;
   }
-  return `${result}\n${report}`;
+  return `${result}\n${report}${trouble(p, since)}`;
 }
 async function setFiles(p, files) {
   const { result } = await p.send('Runtime.evaluate', { expression: 'window.__cdp.last' });
@@ -477,7 +501,7 @@ async function load(p, url) {
   const r = await guarded(p, p.send('Page.navigate', { url }));
   if (r === 'DIALOG') return `\n${dialogNote(p)}`; // e.g. "Leave site? Changes you made may not be saved."
   if (r?.errorText) throw new Error(`could not load ${url}: ${r.errorText}`);
-  if (await guarded(p, settle(p, 15000)) === 'DIALOG') return `\n${dialogNote(p)}`;
+  if (await guarded(p, settle(p, 15000, { net: 2000 })) === 'DIALOG') return `\n${dialogNote(p)}`;
   const state = await p.eval('document.readyState').catch(() => 'loading');
   return state === 'loading' ? ' (still loading)' : '';
 }
@@ -850,8 +874,8 @@ ${js}
   },
   browser_logs: {
     retry: true,
-    description: "The tab's console messages and errors (kind: console) or network requests (kind: network) since this server attached to it. errors_only keeps errors/warnings or failed/4xx/5xx requests; pattern filters by text or URL; body_for returns the response body of the latest request whose URL contains it.",
-    schema: { kind: { type: 'string', enum: ['console', 'network'] }, errors_only: { type: 'boolean' }, pattern: { type: 'string' }, body_for: { type: 'string' }, limit: { type: 'number' }, clear: { type: 'boolean' }, tab: { type: 'string' } }, required: ['kind'],
+    description: "The tab's console messages and errors (kind: console) or network requests (kind: network) since this server attached to it. errors_only keeps errors/warnings or failed/4xx/5xx requests; pattern filters by text or URL; body_for returns the response body of the latest request whose URL contains it. request: a # from the list, for its payload, headers, WebSocket messages, response outline and the code that sent it (secrets hidden). find: a value seen on the page (\"Rs. 12,999\"), returns which request it came from and its JSON path.",
+    schema: { kind: { type: 'string', enum: ['console', 'network'] }, errors_only: { type: 'boolean' }, pattern: { type: 'string' }, body_for: { type: 'string' }, request: { type: 'number' }, find: { type: 'string' }, limit: { type: 'number' }, clear: { type: 'boolean' }, tab: { type: 'string' } }, required: ['kind'],
     async run(a) {
       const p = await getPage(a.tab), s = p.state, limit = Math.max(1, Math.min(+a.limit || 30, 200));
       const re = a.pattern ? new RegExp(a.pattern.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i') : null;
@@ -864,6 +888,22 @@ ${js}
         return `${total} message${total > 1 ? 's' : ''} ${since}${total > list.length ? `, last ${list.length}` : ''}:\n` + list.map(e => `[${e.level}] ${e.text.slice(0, 300)}${e.where ? `  (${e.where})` : ''}`).join('\n');
       }
       const all = [...s.net.values()];
+      const bodyOf = r => r.frames || !r.done || r.failed ? null : p.send('Network.getResponseBody', { requestId: r.id }).then(b => b.base64Encoded ? (/json|text/.test(r.mime || '') ? Buffer.from(b.body, 'base64').toString('utf8') : null) : b.body, () => null);
+      if (a.request != null) {
+        const r = all.find(r => r.n === +a.request); if (!r) throw new Error(`no request #${a.request} (list them with kind: network)`);
+        return details(r, /^(xhr|fetch|document|other|eventsource)$/.test(r.type) ? await bodyOf(r) : null);
+      }
+      if (a.find) {
+        const out = [], pool = all.filter(r => /^(xhr|fetch|document|websocket|other)$/.test(r.type)).slice(-300);
+        await Promise.all(Array.from({ length: 8 }, async () => {
+          for (let r; (r = pool.shift());) {
+            const body = await bodyOf(r), q = (() => { try { return Object.fromEntries(new URL(r.url).searchParams); } catch { return {}; } })();
+            const hits = [...findValue(q, a.find).map(x => 'query: ' + x), ...(r.payload ? findText(r.payload, a.find).map(x => 'payload: ' + x) : []), ...(body ? findText(body, a.find).map(x => 'response: ' + x) : []), ...(r.frames || []).flatMap(f => findText(f.data, a.find).map(x => 'message: ' + x)).slice(0, 4)];
+            if (hits.length) out.push([r.n, `#${r.n} ${r.method} ${safeUrl(r.url).slice(0, 160)}\n  ${hits.join('\n  ')}`]);
+          }
+        }));
+        return out.length ? out.sort((x, y) => x[0] - y[0]).map(x => x[1]).join('\n') : `"${a.find}" is in no request ${since}. Data the page came with is in its HTML or a script tag (browser_eval).`;
+      }
       if (a.body_for) {
         const r = all.filter(r => r.url.includes(a.body_for) && r.done && !r.failed).pop();
         if (!r) return `no finished request with "${a.body_for}" in its URL ${since}`;
@@ -878,7 +918,7 @@ ${js}
       if (!total) return `no ${a.errors_only ? 'failed requests' : 'requests'} ${since}`;
       const kb = n => n == null ? '' : n > 1e6 ? (n / 1e6).toFixed(1) + ' MB' : (n / 1e3).toFixed(1) + ' KB';
       return `${total} request${total > 1 ? 's' : ''} ${since}${total > list.length ? `, last ${list.length}` : ''}:\n` +
-        list.map(r => `${r.method} ${r.failed ? 'FAILED ' + r.failed : r.status ?? 'pending'} ${r.type} ${kb(r.size)} ${r.url.slice(0, 160)}`.replace(/ +/g, ' ')).join('\n');
+        list.map(r => `#${r.n} ${r.method} ${r.failed ? 'FAILED ' + r.failed : r.status ?? 'pending'} ${r.type} ${kb(r.size)} ${safeUrl(r.url).slice(0, 160)}${r.payload ? ' payload ' + payloadText(r.payload, 'urlencoded').replace(/\s+/g, ' ').slice(0, 80) : ''}`.replace(/ +/g, ' ')).join('\n');
     },
   },
   browser_viewport: {
@@ -1090,18 +1130,19 @@ ${js}
     },
   },
   browser_extension: {
-    description: "Chrome extensions under development: action list | reload | errors. `ext` is an id, folder or part of the name. reload with tabs:true also reloads the pages its content scripts run on, and returns only new errors.",
-    schema: { action: { type: 'string', enum: ['list', 'reload', 'errors'] }, ext: { type: 'string' }, tabs: { type: 'boolean' } }, required: ['action'],
-    async run({ action, ext, tabs: reloadTabs }) {
+    description: "Chrome extensions under development: action list | load | reload | errors. `ext` is an id, folder or part of the name. load installs an unpacked folder for good (turns developer mode on, no clicks needed) and opens `open` (a URL) in a visible tab. reload with tabs:true also reloads the pages its content scripts run on, and returns only new errors.",
+    schema: { action: { type: 'string', enum: ['list', 'load', 'reload', 'errors'] }, ext: { type: 'string' }, tabs: { type: 'boolean' }, open: { type: 'string' } }, required: ['action'],
+    async run({ action, ext, tabs: reloadTabs, open }) {
       const c = await browser();
       const api = await extensions(c, o => page(c, o));
       try {
         if (action === 'list') return (await api.list()).map(e => `${e.id}  ${e.state === 'ENABLED' ? 'on ' : 'off'}  ${e.location === 'UNPACKED' ? 'unpacked' : 'store'}  ${e.name} ${e.version}${e.dir ? '  ' + e.dir : ''}`).join('\n');
         if (!ext) throw new Error('give ext');
         if (action === 'errors') { const e = await api.find(ext); return formatErrors(await api.info(e.id)) || `no errors for ${e.name}`; }
-        const r = await api.reload(ext, { reloadTabs: !!reloadTabs });
+        const r = action === 'load' ? await api.load(ext) : await api.reload(ext, { reloadTabs: !!reloadTabs });
+        if (action === 'load' && !r.loadError) { if (reloadTabs) r.tabs = await api.reloadTabs(r.ext); if (open) await c.send('Target.createTarget', { url: open }); }
         if (r.loadError) return `${r.ext.name} did not load: ${r.loadError.error}`;
-        return `reloaded ${r.ext.name} ${r.info.version}${r.tabs?.length ? ` and ${r.tabs.length} tab(s)` : ''}\n${formatErrors(r.info) || 'no errors'}`;
+        return `${r.devMode ? 'turned developer mode on\n' : ''}${r.added ? 'installed' : 'reloaded'} ${r.ext.name} ${r.info.version}${r.tabs?.length ? ` and ${r.tabs.length} tab(s)` : ''}\n${formatErrors(r.info) || 'no errors'}`;
       } finally { await api.close().catch(() => {}); }
     },
   },
